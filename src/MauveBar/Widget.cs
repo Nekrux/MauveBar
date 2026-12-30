@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -15,15 +16,22 @@ internal sealed class Widget : IDisposable
     private sealed class Overlay : Forms.NativeWindow, IDisposable
     {
         private readonly Widget _owner;
+        private readonly IntPtr _arrow;
         public Overlay(Widget owner)
         {
             _owner = owner;
+            _arrow = TaskbarNative.ArrowCursor();
             CreateHandle(new Forms.CreateParams { Caption = "MauveBar widget", X = -32000, Y = -32000,
                 Width = 1, Height = 1, Style = unchecked((int)0x80000000),
                 ExStyle = 0x08000000 | 0x00000080 | 0x00080000 | 0x00000008 });
         }
         protected override void WndProc(ref Forms.Message m)
         {
+            if (m.Msg == 0x0020 && _arrow != IntPtr.Zero) // WM_SETCURSOR
+            {
+                TaskbarNative.SetArrowCursor(_arrow);
+                m.Result = new IntPtr(1); return; // handled, don't inherit WinForms' class cursor
+            }
             if (m.Msg == 0x0021) { m.Result = new IntPtr(3); return; } // MA_NOACTIVATE
             if (m.Msg == 0x0202) // WM_LBUTTONUP, local client pixels
             {
@@ -49,7 +57,12 @@ internal sealed class Widget : IDisposable
     private Bitmap? _cover;
     private BitmapSource? _lastImage;
     private MediaState? _lastState;
-    private long _nextPlacement, _lastRaise, _occludedSince = -1, _hiddenSince = -1, _scanDeadline;
+    private long _nextPlacement, _lastOrderCheck, _foregroundChangedAt, _hiddenSince = -1, _scanDeadline, _audioResumeAfter;
+    private readonly PresentationPolicy.Guard _presentation = new();
+    private bool _presentationHidden, _manualSuspend;
+    private int _frames;
+    private double _lastFrameMs, _peakFrameMs;
+    private long _lastRestoreMs, _desktopDetectedAt = -1, _lastTick, _maxTickGap;
     private long _feedbackUntil;
     private int _feedbackControl = -1;
     private bool _visible, _dirty = true, _disposed, _scanSettled;
@@ -61,11 +74,13 @@ internal sealed class Widget : IDisposable
     private string _anchorStatus = "Ricerca della taskbar";
     public string PlacementStatus { get; private set; } = "Ricerca della taskbar";
     public string RenderStatus { get; private set; } = "In attesa";
+    public bool ManuallySuspended => _manualSuspend;
+    public string PerformanceStatus => $"Frame: {_frames} · ultimo {_lastFrameMs:F1} ms · max {_peakFrameMs:F1} ms | ripristino dopo rilevamento desktop: {_lastRestoreMs} ms | max intervallo timer: {_maxTickGap} ms";
     public Widget(Settings settings, MediaService media, ProcessAudio audio, Spectrum spectrum)
     {
         _settings = settings; _media = media; _audio = audio; _spectrum = spectrum;
         _window = new Overlay(this);
-        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+        _timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
         _timer.Tick += (_, _) => Tick();
         Tick(); _timer.Start();
     }
@@ -76,6 +91,24 @@ internal sealed class Widget : IDisposable
         _settings = settings; _dirty = true; _nextPlacement = 0;
         if (reanchor) RequestAnchor();
         Tick();
+    }
+
+    public void SetManualSuspended(bool suspended)
+    {
+        if (_disposed || _manualSuspend == suspended) return;
+        _manualSuspend = suspended;
+        _media.SetSuspended(suspended);
+        if (suspended)
+        {
+            _timer.Stop(); SetHidden("Sospeso manualmente", Environment.TickCount64);
+            _audio.SetAnalysisEnabled(false); _audio.SetTarget(0);
+        }
+        else
+        {
+            _presentation.Reset(); _presentationHidden = false; _nextPlacement = 0; _lastTick = 0;
+            _audioResumeAfter = Environment.TickCount64 + 100;
+            Tick(); _timer.Start();
+        }
     }
 
     public void Reanchor()
@@ -92,13 +125,36 @@ internal sealed class Widget : IDisposable
         _layout.Request();
     }
 
-    private void UpdatePlacement(long now, MediaState state)
+    private void UpdatePlacement(long now, MediaState state, IntPtr foreground, bool changedForeground)
     {
-        if (!TaskbarNative.TryFrame(out var bar, out var rect, out var scale))
+        if (!TaskbarNative.TryFrame(out var bar, out var rect, out var scale, out var screen))
         {
+            _presentation.Update(true, now, 0); _presentationHidden = true; _desktopDetectedAt = -1;
             SetHidden("Taskbar non disponibile o nascosta", now);
             return;
         }
+
+        // Guard before layout scans, rendering, or reordering. No extra restore delay:
+        // returning to a desktop window restores on the first observation.
+        var provisional = TaskbarNative.Place(_settings, rect, scale, _centralLeft);
+        bool fullscreen = _settings.HideInFullscreen &&
+            TaskbarNative.IsFullscreenForeground(foreground, bar, _window.Handle, screen, scale);
+        bool covered = !fullscreen && _settings.HideInFullscreen &&
+            !TaskbarNative.HasVisibleSurface(bar, rect, provisional, foreground);
+        if (_presentation.Update(fullscreen || covered, now, 0))
+        {
+            _presentationHidden = true; _desktopDetectedAt = -1;
+            SetHidden(fullscreen ? "Schermo intero: rendering sospeso" : "Taskbar coperta", now);
+            return;
+        }
+        if (_presentationHidden)
+        {
+            _presentationHidden = false;
+            _desktopDetectedAt = now;
+            // Do not defer restoration of the window itself. Audio may reconnect a moment later.
+            _audioResumeAfter = now + 100;
+        }
+
         if (bar != _bar || !_barRect.Equals(rect))
         {
             _bar = bar; _barRect = rect; _centralLeft = null;
@@ -116,6 +172,7 @@ internal sealed class Widget : IDisposable
             }
             else if (_placement == null)
             {
+                // Initial startup may wait on the one bounded scan; restoration never does.
                 PlacementStatus = "Rilevamento gruppo centrale";
                 return;
             }
@@ -124,14 +181,6 @@ internal sealed class Widget : IDisposable
             ? _centralLeft != null ? "Sinistra delle icone centrali (ancora fissa)" : "Sinistra · stima fissa; ricalibra se necessario"
             : "Manuale · posizione fissa";
         var p = TaskbarNative.Place(_settings, rect, scale, _centralLeft);
-        // Taskbar availability is determined by the actual shell surface, not by whether
-        // the foreground window happens to look fullscreen. Restore immediately when it returns.
-        if (_settings.HideInFullscreen && !TaskbarNative.HasVisibleSurface(bar, rect, p))
-        {
-            if (_occludedSince < 0) _occludedSince = now;
-            if (now - _occludedSince >= 650) { SetHidden("Taskbar coperta", now); return; }
-        }
-        else _occludedSince = -1;
         if (_settings.HideWhenNoSource && !state.HasSession && state.AudioPid == 0)
         { SetHidden("Nessuna sorgente", now); return; }
         var previous = _placement;
@@ -139,17 +188,33 @@ internal sealed class Widget : IDisposable
         bool geometryChanged = previous != p;
         if (geometryChanged) _dirty = true;
         bool first = !_visible || !TaskbarNative.NativeVisible(_window.Handle);
-        IntPtr foreground = TaskbarNative.Foreground;
-        bool raise = first || foreground != _foreground || now - _lastRaise >= 1200;
-        _foreground = foreground;
+        // Explorer can reorder the taskbar a little after Alt+Tab. Check more frequently
+        // only during that short transition, never promote when already above the bar.
+        long orderInterval = now - _foregroundChangedAt < 1000 ? 100 : 400;
+        bool checkOrder = changedForeground || now - _lastOrderCheck >= orderInterval;
+        bool wrongOrder = false;
+        if (checkOrder)
+        {
+            _lastOrderCheck = now;
+            wrongOrder = !TaskbarNative.IsTopmost(_window.Handle) || TaskbarNative.TaskbarAboveWidget(bar, _window.Handle);
+        }
         _visible = true; _hiddenSince = -1;
         if (first) _dirty = true;
-        if (raise || geometryChanged)
+        if (first || geometryChanged || wrongOrder)
         {
-            // The new content is presented before first native show, avoiding a black frame.
-            if (_dirty) Render(state, now, p);
-            if (TaskbarNative.Raise(_window.Handle, p, raise)) _lastRaise = now;
-            else { PlacementStatus = "Riattivazione non riuscita; riprovo"; return; }
+            // If we already have a surface, show it immediately and refresh in this tick.
+            // Only a genuinely new/moved surface needs to be drawn before first show.
+            if (_buffer == null || geometryChanged) Render(state, now, p);
+            if (!TaskbarNative.Raise(_window.Handle, p, first || wrongOrder))
+            {
+                _visible = false;
+                PlacementStatus = "Riattivazione non riuscita; riprovo"; return;
+            }
+            if (_desktopDetectedAt >= 0)
+            {
+                _lastRestoreMs = Environment.TickCount64 - _desktopDetectedAt;
+                _desktopDetectedAt = -1;
+            }
         }
         PlacementStatus = _anchorStatus;
     }
@@ -157,36 +222,50 @@ internal sealed class Widget : IDisposable
     private void SetHidden(string reason, long now)
     {
         PlacementStatus = reason;
-        if (_visible || TaskbarNative.NativeVisible(_window.Handle)) TaskbarNative.Hide(_window.Handle);
+        if (_visible || TaskbarNative.NativeVisible(_window.Handle))
+        {
+            TaskbarNative.Hide(_window.Handle);
+            Array.Clear(_levels);
+        }
         _visible = false;
         if (_hiddenSince < 0) _hiddenSince = now;
     }
 
     private void Tick()
     {
-        if (_disposed) return;
+        if (_disposed || _manualSuspend) return;
         try
         {
             long now = Environment.TickCount64;
+            if (_lastTick != 0) _maxTickGap = Math.Max(_maxTickGap, now - _lastTick);
+            _lastTick = now;
             var state = _media.State;
             if (state.SelectedSource != _settings.Source || state.SelectedRoute != _settings.Route || state.ExactId != _settings.ExactSessionId)
                 state = MediaState.Empty;
             if (_lastState == null || !Equals(_lastState with { Progress = state.Progress }, state)) _dirty = true;
             _lastState = state;
-            if (now >= _nextPlacement)
+            IntPtr foreground = TaskbarNative.Foreground;
+            bool changedForeground = foreground != _foreground;
+            if (changedForeground) _foregroundChangedAt = now;
+            _foreground = foreground;
+            if (changedForeground || now >= _nextPlacement)
             {
-                _nextPlacement = now + 250;
-                UpdatePlacement(now, state);
+                _nextPlacement = now + (_visible ? 100 : 50);
+                UpdatePlacement(now, state, foreground, changedForeground);
             }
             bool audioWanted = _settings.Visualizer && (state.Playing || !state.HasSession) && state.AudioPid > 0;
-            bool grace = _hiddenSince >= 0 && now - _hiddenSince < 1200;
-            _audio.SetTarget(audioWanted && (_visible || (grace && _audio.CapturedPid == state.AudioPid)) ? state.AudioPid : 0);
+            bool grace = _hiddenSince >= 0 && now - _hiddenSince < 1500;
+            bool audioReady = _visible && now >= _audioResumeAfter;
+            bool keepExisting = (_visible || grace) && _audio.CapturedPid == state.AudioPid;
+            _audio.SetAnalysisEnabled(audioWanted && _visible);
+            _audio.SetTarget(audioWanted && (audioReady || keepExisting) ? state.AudioPid : 0);
             if (!_visible || _placement is not { } p)
             {
-                if (_timer.Interval.TotalMilliseconds != 250) _timer.Interval = TimeSpan.FromMilliseconds(250);
+                // A fixed 50ms lightweight foreground check also when hidden, instead of
+                // the 250ms delayed timer of 0.3. No graphics calls are made here.
+                if (_timer.Interval.TotalMilliseconds != 50) _timer.Interval = TimeSpan.FromMilliseconds(50);
                 return;
             }
-            if (_timer.Interval.TotalMilliseconds != 50) _timer.Interval = TimeSpan.FromMilliseconds(50);
             var cover = _media.Cover;
             var img = state.HasSession && cover.Key == state.TrackKey ? cover.Image : null;
             if (!ReferenceEquals(img, _lastImage))
@@ -238,6 +317,7 @@ internal sealed class Widget : IDisposable
 
     private void Render(MediaState state, long now, TaskbarNative.Placement p)
     {
+        long started = Stopwatch.GetTimestamp();
         if (_buffer == null || _buffer.Width != p.Width || _buffer.Height != p.Height)
         {
             _buffer?.Dispose(); _buffer = null; _buffer = new LayerBuffer(p.Width, p.Height);
@@ -260,9 +340,9 @@ internal sealed class Widget : IDisposable
             using var background = new SolidBrush(Color.FromArgb((int)Math.Round(_settings.SurfaceOpacity * 255), 27, 27, 31));
             g.FillRectangle(background, 0, 0, width, height);
         }
-        float diameter = Math.Min(height - 2*s, 52*s);
-        var ring = new RectangleF(2*s, (height-diameter)/2, diameter, diameter);
-        float inset = 3.2f*s;
+        float diameter = (float)PresentationPolicy.CoverDiameter(_settings.CoverSize, height, s);
+        var ring = new RectangleF(4*s, (height-diameter)/2, diameter, diameter);
+        float inset = 2.2f*s;
         var photo = RectangleF.Inflate(ring, -inset, -inset);
         if (_cover != null)
         {
@@ -281,11 +361,11 @@ internal sealed class Widget : IDisposable
         _lastFraction = state.Progress.Available ? state.Progress.Fraction(now) : -1;
         if (_lastFraction > 0)
         {
-            using var pen = new Pen(accent, 2*s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var pen = new Pen(accent, 1.6f*s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             if (_lastFraction >= .999) g.DrawEllipse(pen, ring);
             else g.DrawArc(pen, ring, -90, (float)(_lastFraction * 360));
         }
-        float barsWidth = _settings.Visualizer ? 61*s : 0;
+        float barsWidth = _settings.Visualizer ? 72*s : 0;
         float buttonWidth = 29*s, buttonHeight = Math.Min(height, 34*s);
         float controlsLeft = width - barsWidth - 3*buttonWidth - 7*s;
         float textLeft = ring.Right + 8*s, textWidth = Math.Max(1, controlsLeft - textLeft - 5*s);
@@ -325,16 +405,25 @@ internal sealed class Widget : IDisposable
         }
         if (_settings.Visualizer)
         {
-            float x0 = width-barsWidth-2*s, slot=barsWidth/Spectrum.Bands, maxH=Math.Min(26*s,height-8*s);
+            int count = Math.Clamp(_settings.BarCount, 8, Spectrum.Bands);
+            float x0 = width-barsWidth-2*s, slot=barsWidth/count, maxH=Math.Min(23*s,height-8*s);
             using var idle = new SolidBrush(Color.FromArgb(85, 203, 166, 247));
-            for (int i=0;i<Spectrum.Bands;i++)
+            for (int i=0;i<count;i++)
             {
-                float h = Math.Max(2*s, maxH*_levels[i]);
-                g.FillRectangle(_levels[i]>.025f?mauve:idle, x0+i*slot, (height-h)/2, Math.Max(1,slot-2*s), h);
+                int firstBand=i*Spectrum.Bands/count, endBand=(i+1)*Spectrum.Bands/count;
+                float level=0;
+                for(int band=firstBand;band<endBand;band++) level=Math.Max(level,_levels[band]);
+                if (level <= .025f && !_settings.ShowBaseline) continue;
+                float h = Math.Max(1.3f*s, maxH*level);
+                float y = _settings.CenterBars ? (height-h)/2 : (height+maxH)/2-h;
+                g.FillRectangle(level>.025f?mauve:idle, x0+i*slot, y, Math.Max(1,slot-1.6f*s), h);
             }
         }
         if (_buffer.Present(_window.Handle,p)) { _dirty = false; RenderStatus = "Layered HWND · alpha per pixel"; }
         else { _dirty = true; RenderStatus = $"UpdateLayeredWindow: errore {Marshal.GetLastPInvokeError()}"; }
+        _lastFrameMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        _peakFrameMs = Math.Max(_peakFrameMs, _lastFrameMs);
+        _frames++;
     }
 
     private void Click(int x, int y)

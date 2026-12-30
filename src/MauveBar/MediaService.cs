@@ -37,6 +37,7 @@ internal sealed class MediaService : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _wake = new(0, 1), _metaWake = new(0, 1);
     private int _commandBusy, _sessionDirty = 1;
+    private volatile bool _suspended;
     private readonly Task _loop, _metadataLoop;
     private readonly CoverService _cover = new();
     public CoverService.Result Cover => _cover.State;
@@ -53,6 +54,18 @@ internal sealed class MediaService : IDisposable
     }
     public string CommandStatus => _commandStatus;
     public string MetadataStatus => _metadataStatus;
+    public bool Suspended => _suspended;
+    public void SetSuspended(bool suspended)
+    {
+        if (_suspended == suspended) return;
+        _suspended = suspended;
+        if (!suspended)
+        {
+            Interlocked.Exchange(ref _sessionDirty, 1);
+            Wake(_metaWake);
+        }
+        Wake(_wake);
+    }
 
     public MediaService(Settings settings)
     {
@@ -77,13 +90,13 @@ internal sealed class MediaService : IDisposable
         try { semaphore.Release(); } catch (SemaphoreFullException) { }
     }
     private void SessionsChanged(Manager sender, SessionsChangedEventArgs args)
-    { Interlocked.Exchange(ref _sessionDirty, 1); Wake(_wake); }
+    { Interlocked.Exchange(ref _sessionDirty, 1); if (!_suspended) Wake(_wake); }
     private void MediaChanged(Session sender, MediaPropertiesChangedEventArgs args)
-    { Wake(_metaWake); }
+    { if (!_suspended) Wake(_metaWake); }
     private void PlaybackChanged(Session sender, PlaybackInfoChangedEventArgs args)
-    { Wake(_wake); }
+    { if (!_suspended) Wake(_wake); }
     private void TimelineChanged(Session sender, TimelinePropertiesChangedEventArgs args)
-    { Wake(_wake); }
+    { if (!_suspended) Wake(_wake); }
 
     private void Subscribe(Session session)
     {
@@ -113,6 +126,7 @@ internal sealed class MediaService : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
+                if (_suspended) { await _wake.WaitAsync(token); continue; }
                 var settings = _settings;
                 try
                 {
@@ -221,6 +235,7 @@ internal sealed class MediaService : IDisposable
             while (!token.IsCancellationRequested)
             {
                 await _metaWake.WaitAsync(token);
+                if (_suspended) continue;
                 var target = _target;
                 if (target == null) { _metadataStatus = "Nessuna sessione"; continue; }
                 try
@@ -229,13 +244,13 @@ internal sealed class MediaService : IDisposable
                     // Only one async metadata request may be outstanding. It cannot block
                     // transport state or user commands, which use independent workers.
                     var props = await target.Session.TryGetMediaPropertiesAsync();
-                    if (!ReferenceEquals(target, _target) || token.IsCancellationRequested) continue;
+                    if (_suspended || !ReferenceEquals(target, _target) || token.IsCancellationRequested) continue;
                     if (props == null) { _metadataStatus = "Metadati non forniti"; continue; }
                     string title = props.Title ?? "", artist = props.Artist ?? "";
                     string key = string.Join("\u001f", target.Id, title, artist, props.AlbumTitle ?? "");
                     Windows.Storage.Streams.IRandomAccessStreamReference? thumb = null;
                     try { thumb = props.Thumbnail; } catch { }
-                    if (!ReferenceEquals(target, _target) || token.IsCancellationRequested) continue;
+                    if (_suspended || !ReferenceEquals(target, _target) || token.IsCancellationRequested) continue;
                     _track = new(target, title, artist, key);
                     _cover.SetTrack(key, thumb);
                     _metadataStatus = "Metadati aggiornati";
@@ -267,7 +282,7 @@ internal sealed class MediaService : IDisposable
     public void Command(MediaAction action)
     {
         var target = _target; var settings = _settings;
-        if (target == null || target.Source != settings.Source || target.Route != settings.Route || target.ExactId != settings.ExactSessionId
+        if (_suspended || target == null || target.Source != settings.Source || target.Route != settings.Route || target.ExactId != settings.ExactSessionId
             || _stop.IsCancellationRequested) return;
         if (Interlocked.CompareExchange(ref _commandBusy, 1, 0) != 0) return;
         _ = Task.Run(async () =>

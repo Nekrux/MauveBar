@@ -27,13 +27,14 @@ internal static class TaskbarNative
         return taskbar != IntPtr.Zero && IsWindowVisible(taskbar) && GetWindowRect(taskbar, out bar);
     }
 
-    public static bool TryFrame(out IntPtr taskbar, out Rect bar, out double scale)
+    public static bool TryFrame(out IntPtr taskbar, out Rect bar, out double scale, out Rect screen)
     {
-        scale = 1;
+        scale = 1; screen = default;
         if (!TryGetBar(out taskbar, out bar)) return false;
         IntPtr monitor = MonitorFromWindow(taskbar, 2);
         var mi = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
         if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref mi)) return false;
+        screen = mi.Monitor;
         uint dpi = GetDpiForWindow(taskbar);
         scale = (dpi > 0 ? dpi : 96) / 96d;
         bar.Left = Math.Max(bar.Left, mi.Monitor.Left);
@@ -64,11 +65,39 @@ internal static class TaskbarNative
         return new(x, bar.Top + (bar.Height-height)/2, width, height, scale);
     }
 
-    // Only inspect hit testing of the shell itself. No inference from fullscreen window size,
-    // no hooks or calls to other application processes. Ignore points occupied by our widget.
-    public static bool HasVisibleSurface(IntPtr taskbar, Rect bar, Placement widget)
+    private static PresentationPolicy.Bounds BoundsOf(Rect r) => new(r.Left, r.Top, r.Right, r.Bottom);
+
+    // Check geometry before doing any hit-test. A borderless/fullscreen app must
+    // not compete with us for the topmost band, even if Explorer still reports visible.
+    // These are normal, read-only HWND queries; no process handles, hooks or injection.
+    public static bool IsFullscreenForeground(IntPtr foreground, IntPtr taskbar, IntPtr widget, Rect screen, double scale)
     {
+        if (foreground == IntPtr.Zero || foreground == taskbar || foreground == widget
+            || foreground == GetShellWindow() || IsIconic(foreground)) return false;
+        if (!GetWindowRect(foreground, out var r)) return false;
+        int tolerance = Math.Clamp((int)Math.Round(4 * scale), 2, 12);
+        if (!PresentationPolicy.CoversMonitor(BoundsOf(r), BoundsOf(screen), tolerance)) return false;
+        GetWindowThreadProcessId(taskbar, out uint shellPid);
+        GetWindowThreadProcessId(foreground, out uint fgPid);
+        if (shellPid != 0 && fgPid == shellPid) return false;
+        // A normally maximized desktop window should not be mistaken for a game.
+        if (IsZoomed(foreground) && (GetWindowLongPtr(foreground, -16).ToInt64() & 0x00C00000L) == 0x00C00000L)
+            return false;
+        // The extended frame can exclude invisible resize borders of a maximized desktop window.
+        if (DwmGetWindowAttribute(foreground, 9, out var actual, Marshal.SizeOf<Rect>()) == 0
+            && actual.Width > 0 && actual.Height > 0)
+            return PresentationPolicy.CoversMonitor(BoundsOf(actual), BoundsOf(screen), tolerance);
+        return true;
+    }
+
+    public static bool HasVisibleSurface(IntPtr taskbar, Rect bar, Placement widget, IntPtr foreground)
+    {
+        // Most desktop windows don't cross the bar; skip WindowFromPoint entirely.
+        if (foreground == IntPtr.Zero || foreground == taskbar || !GetWindowRect(foreground, out var bounds))
+            return true;
         int y = bar.Top + bar.Height / 2;
+        int overlap = Math.Min(bar.Right, bounds.Right) - Math.Max(bar.Left, bounds.Left);
+        if (!(bounds.Top <= y && bounds.Bottom > y && overlap >= bar.Width / 2)) return true;
         for (int i = 1; i < 10; i++)
         {
             int x = bar.Left + bar.Width * i / 10;
@@ -76,14 +105,27 @@ internal static class TaskbarNative
             var hit = WindowFromPoint(new Point(x, y));
             if (hit == taskbar || (hit != IntPtr.Zero && GetAncestor(hit, 2) == taskbar)) return true;
         }
-        // An unfamiliar shell host or flyout must not cause accidental hiding.
-        // Require independent evidence: foreground covers the middle of the taskbar.
-        var foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero || foreground == taskbar || !GetWindowRect(foreground, out var bounds))
-            return true;
-        int overlap = Math.Min(bar.Right, bounds.Right) - Math.Max(bar.Left, bounds.Left);
-        return !(bounds.Top <= y && bounds.Bottom > y && overlap >= bar.Width / 2);
+        return false;
     }
+
+    // Check actual ordering only on the ordinary desktop. Do not constantly promote
+    // an already correctly placed HWND; never run this while a presentation is blocked.
+    public static bool TaskbarAboveWidget(IntPtr taskbar, IntPtr widget)
+    {
+        IntPtr h = widget;
+        for (int i = 0; i < 128; i++)
+        {
+            var next = GetWindow(h, 3); // GW_HWNDPREV
+            if (next == IntPtr.Zero || next == h) return false;
+            if (next == taskbar) return true;
+            h = next;
+        }
+        return false;
+    }
+
+    public static bool IsTopmost(IntPtr hwnd) => (GetWindowLongPtr(hwnd, -20).ToInt64() & 8L) != 0;
+    public static IntPtr ArrowCursor() => LoadCursor(IntPtr.Zero, new IntPtr(32512)); // IDC_ARROW
+    public static void SetArrowCursor(IntPtr cursor) { if (cursor != IntPtr.Zero) SetCursor(cursor); }
 
     public static IntPtr Foreground => GetForegroundWindow();
     public static bool NativeVisible(IntPtr hwnd) => IsWindowVisible(hwnd);
@@ -106,6 +148,15 @@ internal static class TaskbarNative
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint="LoadCursorW")] private static extern IntPtr LoadCursor(IntPtr instance, IntPtr name);
+    [DllImport("user32.dll")] private static extern IntPtr SetCursor(IntPtr cursor);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, uint attribute, out Rect rect, int size);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);

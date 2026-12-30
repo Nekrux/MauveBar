@@ -1,10 +1,10 @@
-# MauveBar 0.3.0 — build sperimentale
+# MauveBar 0.4.0 — build sperimentale
 
 Widget musicale originale per Windows x64, dedicato a Spotifast, Spotify e Soloist. Non include codice o componenti di FluentFlyout. Non usa rete, telemetria, login, integrazioni nel gioco, iniezioni, driver, modifiche a Explorer o privilegi di amministratore.
 
 ## Avvio
 
-1. Chiudi **MauveBar 0.1/0.2** e FluentFlyout dall'area di notifica.
+1. Chiudi **MauveBar 0.1/0.2/0.3** e FluentFlyout dall'area di notifica.
 2. Estrai la nuova cartella in una posizione separata.
 3. Esegui `build.cmd` (richiede il .NET 10 SDK x64 già usato per le versioni precedenti).
 4. Avvia `build/MauveBar/MauveBar.exe`. Lascia insieme i file della cartella pubblicata.
@@ -12,19 +12,23 @@ Widget musicale originale per Windows x64, dedicato a Spotifast, Spotify e Soloi
 
 Questa distribuzione contiene il sorgente, non un eseguibile precompilato. I test C# e la pubblicazione avvengono sul PC Windows. Il primo restore può richiedere Internet per i pacchetti Microsoft di compilazione/runtime; nessun pacchetto di terze parti è dichiarato. L'eseguibile prodotto localmente non è firmato digitalmente. Non disattivare Defender, SmartScreen, Vanguard o altre protezioni. In caso di errore, copia l'output di build.cmd.
 
-## Cambiamenti rispetto a 0.2
+## Cambiamenti rispetto a 0.3
 
-- **Ancoraggio stabile:** individua una sola volta il gruppo centrale mediante UI Automation, su un thread di fondo. Memorizza il suo bordo sinistro e non scansiona periodicamente altri spazi. Ricalibrazione dal menu tray o quando cambia il rettangolo della taskbar. Se il gruppo non è disponibile entro 2,2 secondi si usa una stima fissa al 30% della larghezza (coerente con il layout mostrato negli screenshot). Non salta dall'altra parte. La stima può richiedere aggiustamento manuale. Per spostare il widget, disattiva "Fissa il widget a sinistra delle icone centrali" e regola lato e margine. Non viene riservato uno slot nativo; se lo spazio manca può esserci sovrapposizione.
-- **Rendering nativo:** il widget non è più una finestra WPF. Usa un HWND Win32 layered non attivante e un piccolo buffer DIB premoltiplicato riutilizzabile. Nessuno sfondo a opacità 0, nessun blur. Copertina più grande, al massimo dell'altezza utile della taskbar, con anello progressione. I pulsanti hanno un'area cliccabile con alpha 1 e un breve feedback visivo. L'icona originale è incorporata nell'EXE e nell'app.
-- **Visibilità:** non usa più la geometria di una finestra "a schermo intero" come unico criterio. Verifica la superficie della taskbar con hit-test Win32 e, se necessario, la sovrapposizione effettiva del foreground. Una copertura stabile per circa 650 ms sospende il widget; quando la taskbar è nuovamente disponibile si mostra senza attivazione. Priorità topmost ripristinata al cambio foreground e ogni 1,2 s. L'opzione di sospensione può essere disattivata per diagnosi. Non garantisce visibilità sopra fullscreen esclusivo, desktop protetti o schermate di sistema. Non supporta pienamente taskbar verticale/secondaria o Explorer modificato.
-- **Media:** eventi Windows SMTC per cambi di sessione, riproduzione, metadati e timeline; polling di sicurezza per client che non pubblicano notifiche. Metadati, copertina e comandi lavorano indipendentemente, con una sola richiesta in corso per ciascuna categoria. Il widget legge gli stati circa ogni 50 ms da visibile; il rendering avviene solo quando cambia qualcosa. La diagnostica riporta la durata effettiva della richiesta di comando, stato metadati e rendering. La velocità con cui il player applica i comandi e pubblica i dati resta dipendente dal player; se un comando è già in corso, altri non vengono accodati.
-- **Migrazione:** per i file impostazioni precedenti vengono applicati nuovi valori di ancoraggio, 410 px logici di larghezza, sfondo al 0% e sospensione taskbar coperta. Sorgente, route e impostazioni audio restano invariate. Premendo Applica si salva lo schema 3.
+- **Copertina compatta:** diametro predefinito 34 px logici, regolabile tra 22 e 38; ridotto rispetto alla 0.3. Anello di progressione più sottile. Sfondo completamente trasparente per impostazione predefinita. Il widget rimane originale, con accenti mauve.
+- **Cursore:** WM_SETCURSOR restituisce esplicitamente la freccia di sistema quando il puntatore si trova sulla finestra del widget, senza modificare il cursore globale o catturare tastiera/mouse.
+- **Ripristino dopo Alt+Tab:** controllo del foreground ogni 50 ms anche a widget nascosto (prima: 250 ms). Il controllo anticipa il ripristino su cambio foreground. Rimozione del ritardo di copertura a 650 ms e della promozione topmost periodica indiscriminata: la finestra si ripresenta al primo rilevamento della taskbar disponibile. Se esiste già una superficie valida, la mostra immediatamente e aggiorna i pixel nello stesso tick. Un controllo dell'ordine Z verifica il recupero se Explorer ha spostato la taskbar davanti al widget.
+- **Gaming:** rileva tramite normali query Win32 se la finestra in primo piano copre il monitor della taskbar e, come riscontro alternativo, se la taskbar è effettivamente coperta. Non usa hook globali né accesso ai processi del gioco. Non effettua rendering quando è nascosto; smette di analizzare l'audio, mantenendo brevemente la cattura già aperta per evitare riconnessioni ripetute. L'audio può riattivarsi dopo la comparsa del widget, mentre i metadati continuano ad aggiornarsi. Nessun ritardo artificiale alla riapparizione. Il fullscreen esclusivo e i desktop protetti restano sotto il controllo di Windows: non sono supportati overlay sopra il gioco, e il tempo reale di ripristino va verificato sul PC.
+- **Rendering nativo:** stesso HWND Win32 trasparente non attivante e buffer DIB riusabili della 0.3, ma i frame normali aggiornano i pixel senza ridichiarare posizione e dimensione costantemente. Diagnostica con durata ultimo frame, massimo, intervallo massimo fra tick e durata del ripristino dopo il rilevamento.
+- **Visualizzatore:** da 8 a 20 barre reali (FFT a 20 bande), simmetriche o dal basso, linea di base opzionale. Predefiniti: 20 barre, centrate, linea di base. Nessun flyout del prossimo brano.
+- **Ancoraggio stabile:** individua una sola volta il gruppo centrale tramite UI Automation, su thread separato. Non effettua una nuova scansione a ogni Alt+Tab. Se non riesce a trovare il gruppo in 2,2 secondi, stima fissa al 30% della larghezza o posizione manuale. Ricalibrazione dal menu tray o quando cambia il rettangolo della taskbar. Non riserva uno slot nativo.
+- **Sospensione di prova:** dal menu tray «Sospendi widget (test)» si nasconde il widget, si ferma il timer, la cattura e l'attività periodica dei metadati. «Riprendi widget» riattiva tutto; eventuali richieste già inviate a Windows possono completarsi. Utile per confronto A/B senza chiudere Spotify o il gioco.
+- **Migrazione:** i nuovi controlli usano i valori predefiniti. Le preferenze di posizione, sorgente e audio della 0.3 sono conservate. Premendo Applica si salva lo schema 4. Per configurazioni ancora precedenti alla 0.3 restano valide le migrazioni dell'ancoraggio e dello sfondo.
 
 ## Sorgente e visualizzatore
 
 Scegli Spotifast, Spotify o Soloist dalla tray. Con Spotifast, la route audio Auto preferisce `soloist.exe` se presente; in caso di silenzio seleziona direttamente Spotifast o Soloist. Se l'ID del client non è riconosciuto, copia il suo ID dalla diagnostica nell'unico campo "ID esatto della sessione". Nessun fallback verso browser o mix di sistema.
 
-Titolo/artista/copertina/timeline provengono esclusivamente dalla sessione SMTC selezionata. Se la sorgente non pubblica un'immagine, appare una nota; se non pubblica una timeline valida, appare soltanto un anello neutro. Audio WASAPI process loopback per PID e suo albero, FFT con buffer fissi, 12 barre a massimo 20 Hz. Nessuna registrazione audio, microfono, file audio o audio generato.
+Titolo/artista/copertina/timeline provengono esclusivamente dalla sessione SMTC selezionata. Se la sorgente non pubblica un'immagine, appare una nota; se non pubblica una timeline valida, appare soltanto un anello neutro. Audio WASAPI process loopback per PID e suo albero, FFT con buffer fissi, 20 bande, 8–20 barre a massimo 20 Hz. Nessuna registrazione audio, microfono, file audio o audio generato.
 
 Un'unica lettura immagine in corso, una copertina in memoria; il buffer grafico e i GDI object vengono liberati alla variazione di dimensione e a chiusura. Queste scelte riducono attività inutile, ma il consumo reale e l'assenza di memory leak devono essere verificati su Windows.
 
@@ -32,7 +36,7 @@ Un'unica lettura immagine in corso, una copertina in memoria; il buffer grafico 
 
 - Riproduci musica e video Firefox contemporaneamente; metti il player in pausa e verifica che le barre non reagiscano al video.
 - Verifica che il widget si trovi immediatamente prima del gruppo centrale (se compare una stima, apri tray → Ricalibra posizione; se serve usa margine manuale).
-- Passa tra Firefox e Valorant e torna al desktop più volte. Se il widget scompare quando la taskbar è visibile, copia la diagnostica prima di riavviare.
+- Passa tra Firefox e Valorant e torna al desktop più volte. Se il widget si ripresenta ancora in ritardo quando la taskbar è già visibile, copia la diagnostica prima di riavviare. Controlla che il cursore sia una normale freccia sul widget.
 - Cambia brano, pausa e riattiva rapidamente. Confronta il tempo riportato in Comando con il ritardo visivo del titolo e dell'icona. La diagnostica mostrerà se il provider non ha ancora aggiornato i metadati.
 - Confronta RAM privata, handle e prestazioni in gioco dopo 30–60 minuti.
 
@@ -40,6 +44,6 @@ Impostazioni → Copia diagnostica; contiene ID delle sessioni, PID, stato, RAM,
 
 ## Sorgente e verifica
 
-`src/MauveBar` include tutto il codice; `tests/MauveBar.CoreTests` include controlli di selezione sorgente, PID, FFT, progressione e ancoraggio. Lo script build.cmd esegue questi test prima della pubblicazione. L'ambiente di preparazione Linux non dispone di .NET SDK o Windows, quindi non è stato possibile compilare/eseguire la versione 0.3.0 lì.
+`src/MauveBar` include tutto il codice; `tests/MauveBar.CoreTests` include controlli di selezione sorgente, PID, FFT, progressione, ancoraggio, guardia di presentazione e misura della copertina. Lo script build.cmd esegue questi test prima della pubblicazione. L'ambiente di preparazione Linux non dispone di .NET SDK o Windows, quindi non è stato possibile compilare/eseguire la versione 0.4.0 lì.
 
-API Microsoft: [UpdateLayeredWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-updatelayeredwindow), [SetWindowPos](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowpos), [Windows SMTC](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssession), [UI Automation threading](https://learn.microsoft.com/dotnet/framework/ui-automation/ui-automation-threading-issues), [Process loopback](https://learn.microsoft.com/windows/win32/api/audioclientactivationparams/ns-audioclientactivationparams-audioclient_process_loopback_params).
+API Microsoft: [WM_SETCURSOR](https://learn.microsoft.com/windows/win32/menurc/wm-setcursor), [UpdateLayeredWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-updatelayeredwindow), [SetWindowPos](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowpos), [Windows SMTC](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssession), [UI Automation threading](https://learn.microsoft.com/dotnet/framework/ui-automation/ui-automation-threading-issues), [Process loopback](https://learn.microsoft.com/windows/win32/api/audioclientactivationparams/ns-audioclientactivationparams-audioclient_process_loopback_params).

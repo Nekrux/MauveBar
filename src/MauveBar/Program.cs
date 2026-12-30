@@ -44,6 +44,14 @@ internal sealed class Program : Application
         _menu = new Forms.ContextMenuStrip();
         _menu.Items.Add("Impostazioni", null, (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings)));
         _menu.Items.Add("Ricalibra posizione", null, (_, _) => Dispatcher.BeginInvoke(new Action(() => _widget?.Reanchor())));
+        var pause = new Forms.ToolStripMenuItem("Sospendi widget (test)");
+        pause.Click += (_, _) => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_widget == null) return;
+            _widget.SetManualSuspended(!_widget.ManuallySuspended);
+            pause.Text = _widget.ManuallySuspended ? "Riprendi widget" : "Sospendi widget (test)";
+        }));
+        _menu.Items.Add(pause);
         _menu.Items.Add("Esci", null, (_, _) => Dispatcher.BeginInvoke(new Action(ShutdownSafely)));
         try
         {
@@ -101,7 +109,7 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.3.0 · Windows {Environment.OSVersion.Version}
+MauveBar 0.4.0 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}
@@ -114,6 +122,8 @@ PID acquisito: {_audio?.CapturedPid}
 Audio: {_audio?.Status}
 Taskbar: {_widget?.PlacementStatus}
 Rendering: {_widget?.RenderStatus}
+Prestazioni: {_widget?.PerformanceStatus}
+Media sospesi manualmente: {_media?.Suspended}
 RAM residente: {memory:F1} MiB | privata: {privateMemory:F1} MiB
 Handle: {self.HandleCount}
 ID delle sessioni Windows (nessun titolo/brano):
@@ -149,8 +159,8 @@ internal sealed class SettingsWindow : Window
 {
     private readonly ComboBox _source, _route, _anchor;
     private readonly TextBox _offset, _width, _exactId;
-    private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen, _autoPosition;
-    private readonly Slider _sensitivity, _opacity;
+    private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen, _autoPosition, _centerBars, _showBaseline;
+    private readonly Slider _sensitivity, _opacity, _coverSize, _barCount;
     private readonly TextBlock _gainLabel, _feedback;
     private readonly TextBox _diagnostics;
     private readonly DispatcherTimer _timer;
@@ -200,9 +210,26 @@ internal sealed class SettingsWindow : Window
         _opacity = new Slider { Minimum = 0, Maximum = 1, Value = settings.SurfaceOpacity, TickFrequency = .05, IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
         _opacity.ValueChanged += (_, _) => opacityLabel.Text = $"Opacità sfondo: {_opacity.Value:P0}";
         root.Children.Add(_opacity);
-        _spectrum = Check(root, "Visualizzatore audio", settings.Visualizer);
+        var coverLabel = Palette.TextLine($"Diametro copertina: {settings.CoverSize} px logici", 12, Palette.Muted);
+        coverLabel.Margin = new Thickness(0, 8, 0, 0);
+        root.Children.Add(coverLabel);
+        _coverSize = new Slider { Minimum = 22, Maximum = 38, Value = settings.CoverSize, TickFrequency = 1,
+            IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
+        _coverSize.ValueChanged += (_, _) => coverLabel.Text = $"Diametro copertina: {_coverSize.Value:F0} px logici";
+        root.Children.Add(_coverSize);
         _hideIdle = Check(root, "Nascondi se nessuna sorgente è disponibile", settings.HideWhenNoSource);
-        _hideFullscreen = Check(root, "Nascondi quando la taskbar è effettivamente coperta", settings.HideInFullscreen);
+        _hideFullscreen = Check(root, "Sospendi il rendering quando un'app è a schermo intero", settings.HideInFullscreen);
+        Section(root, "Visualizzatore");
+        _spectrum = Check(root, "Visualizzatore audio", settings.Visualizer);
+        var countLabel = Palette.TextLine($"Numero di barre: {settings.BarCount}", 12, Palette.Muted);
+        countLabel.Margin = new Thickness(0, 8, 0, 0);
+        root.Children.Add(countLabel);
+        _barCount = new Slider { Minimum = 8, Maximum = 20, Value = settings.BarCount, TickFrequency = 1,
+            IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
+        _barCount.ValueChanged += (_, _) => countLabel.Text = $"Numero di barre: {_barCount.Value:F0}";
+        root.Children.Add(_barCount);
+        _centerBars = Check(root, "Barre simmetriche dal centro", settings.CenterBars);
+        _showBaseline = Check(root, "Mostra linea di base quando in silenzio", settings.ShowBaseline);
         _gainLabel = Palette.TextLine($"Sensibilità delle barre: {settings.Sensitivity:F1}×", 12, Palette.Muted);
         _gainLabel.Margin = new Thickness(0, 8, 0, 0); root.Children.Add(_gainLabel);
         _sensitivity = new Slider { Minimum = .5, Maximum = 2, Value = settings.Sensitivity, TickFrequency = .1, IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
@@ -258,7 +285,9 @@ internal sealed class SettingsWindow : Window
                 Anchor = (BarAnchor)_anchor.SelectedIndex, Offset = offset, Width = width,
                 AutoPosition = _autoPosition.IsChecked == true, SurfaceOpacity = _opacity.Value,
                 Visualizer = _spectrum.IsChecked == true, HideWhenNoSource = _hideIdle.IsChecked == true,
-                HideInFullscreen = _hideFullscreen.IsChecked == true, Sensitivity = _sensitivity.Value
+                HideInFullscreen = _hideFullscreen.IsChecked == true, Sensitivity = _sensitivity.Value,
+                CoverSize = (int)Math.Round(_coverSize.Value), BarCount = (int)Math.Round(_barCount.Value),
+                CenterBars = _centerBars.IsChecked == true, ShowBaseline = _showBaseline.IsChecked == true
             });
             _feedback.Text = "Impostazioni applicate.";
         }

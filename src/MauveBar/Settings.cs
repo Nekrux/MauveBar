@@ -17,6 +17,10 @@ internal sealed record Settings
     public bool AutoPosition { get; init; } = true;
     public double SurfaceOpacity { get; init; } = 0;
     public bool Visualizer { get; init; } = true;
+    public int CoverSize { get; init; } = 34;
+    public int BarCount { get; init; } = 20;
+    public bool CenterBars { get; init; } = true;
+    public bool ShowBaseline { get; init; } = true;
     public bool HideWhenNoSource { get; init; } = false;
     public bool HideInFullscreen { get; init; } = true;
     public double Sensitivity { get; init; } = 1.0;
@@ -27,13 +31,15 @@ internal sealed record Settings
 
     public Settings Normalize() => this with
     {
-        SchemaVersion = 3,
+        SchemaVersion = 4,
         Source = Enum.IsDefined(Source) ? Source : PlayerSource.Spotifast,
         Route = Enum.IsDefined(Route) ? Route : AudioRoute.Auto,
         ExactSessionId = (ExactSessionId ?? "").Trim()[..Math.Min((ExactSessionId ?? "").Trim().Length, 512)],
         Anchor = Enum.IsDefined(Anchor) ? Anchor : BarAnchor.Left,
         Offset = Math.Clamp(Offset, 0, 3000),
         Width = Math.Clamp(Width, 240, 560),
+        CoverSize = Math.Clamp(CoverSize, 22, 38),
+        BarCount = Math.Clamp(BarCount, 8, 20),
         SurfaceOpacity = double.IsFinite(SurfaceOpacity) ? Math.Clamp(SurfaceOpacity, 0, 1) : 0,
         Sensitivity = double.IsFinite(Sensitivity) ? Math.Clamp(Sensitivity, 0.5, 2.0) : 1.0
     };

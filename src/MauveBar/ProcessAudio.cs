@@ -14,6 +14,7 @@ internal sealed class ProcessAudio : IDisposable
     private readonly Thread _thread;
     private volatile int _desiredPid, _capturedPid;
     private volatile bool _stopping;
+    private volatile bool _analysisEnabled = true;
     private volatile string _status = "Inattivo";
 
     public ProcessAudio(Spectrum spectrum)
@@ -25,6 +26,7 @@ internal sealed class ProcessAudio : IDisposable
     }
     public string Status => _status;
     public int CapturedPid => _capturedPid;
+    public void SetAnalysisEnabled(bool enabled) => _analysisEnabled = enabled;
     public void SetTarget(int pid)
     {
         if (_stopping || _desiredPid == pid) return;
@@ -101,12 +103,14 @@ internal sealed class ProcessAudio : IDisposable
             WaitHandle[] handles = { _changed, audioReady };
             long lastData = Environment.TickCount64;
             long lastFrame = 0;
-            bool cleared = false;
+            bool cleared = false, analysisWasEnabled = true;
             while (!_stopping && _desiredPid == pid)
             {
                 int signal = WaitHandle.WaitAny(handles, 250);
                 long now = Environment.TickCount64;
                 if (_stopping || _desiredPid != pid) break;
+                bool analyze = _analysisEnabled;
+                if (analyze != analysisWasEnabled) { _spectrum.Reset(); analysisWasEnabled = analyze; }
                 if (signal == WaitHandle.WaitTimeout || signal == 0)
                 {
                     if (!cleared && now - lastData >= 250)
@@ -126,6 +130,7 @@ internal sealed class ProcessAudio : IDisposable
                     if (frames == 0) break; // AUDCLNT_S_BUFFER_EMPTY
                     try
                     {
+                        if (!analyze) continue; // release packet in finally without copying samples or doing FFT
                         if ((flags & 1) != 0) _spectrum.Reset(); // discontinuity
                         int count = (int)Math.Min(frames, (uint)Spectrum.Size);
                         if ((flags & 2) != 0 || data == IntPtr.Zero)
@@ -141,7 +146,7 @@ internal sealed class ProcessAudio : IDisposable
                     }
                     finally { Check(capture.ReleaseBuffer(frames)); }
                 }
-                if (received)
+                if (received && analyze)
                 {
                     lastData = now; cleared = false;
                     if (now - lastFrame >= 50) { _spectrum.Calculate(); lastFrame = now; }

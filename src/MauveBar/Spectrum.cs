@@ -5,7 +5,7 @@ namespace MauveBar;
 // Only the capture thread writes samples/FFT state. Publishing is one short, fixed-size copy.
 internal sealed class Spectrum
 {
-    public const int Bands = 12;
+    public const int Bands = 20;
     internal const int Size = 2048;
     private const int SampleRate = 44100;
     private readonly double[] _ring = new double[Size];
@@ -86,7 +86,7 @@ internal sealed class Spectrum
 
     public void CopyTo(float[] destination)
     {
-        if (destination.Length != Bands) throw new ArgumentException("Expected 12 bands.");
+        if (destination.Length != Bands) throw new ArgumentException("Unexpected spectrum band count.");
         lock (_gate) Array.Copy(_published, destination, Bands);
     }
 
