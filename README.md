@@ -2,7 +2,11 @@
 
 Widget musicale originale per Windows x64, dedicato a Spotifast, Spotify e Soloist. Non include codice o componenti di FluentFlyout. Non usa rete, telemetria, login, integrazioni nel gioco, iniezioni, driver, modifiche a Explorer o privilegi di amministratore.
 
-## Avvio
+## Build da GitHub
+
+La [sezione Actions](https://github.com/Nekrux/MauveBar/actions) compila e testa automaticamente la versione corrente su Windows x64. Apri una build riuscita e scarica l'artefatto `MauveBar-win-x64`; estrai tutti i file in una cartella e avvia `MauveBar.exe`. L'eseguibile non è firmato digitalmente. La compilazione automatica non sostituisce i test manuali del widget su Windows e in gioco. Gli artefatti rimangono disponibili per 30 giorni.
+
+## Avvio locale
 
 1. Chiudi **MauveBar 0.1/0.2/0.3/0.4** e FluentFlyout dall'area di notifica.
 2. Estrai la nuova cartella in una posizione separata.

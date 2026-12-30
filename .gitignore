@@ -1,0 +1,15 @@
+# .NET build outputs
+**/bin/
+**/obj/
+build/
+artifacts/
+.vs/
+*.user
+*.suo
+*.userosscache
+TestResults/
+# Local machine files
+settings.json
+.env
+.env.*
+*.log
