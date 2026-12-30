@@ -13,7 +13,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>MauveBar</AssemblyName>
     <RootNamespace>MauveBar</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <ApplicationIcon>Assets\MauveBar.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Deterministic>true</Deterministic>

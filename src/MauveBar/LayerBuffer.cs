@@ -24,7 +24,6 @@ internal sealed class LayerBuffer : IDisposable
     private IntPtr _dc, _dib, _old;
     private Bitmap? _bitmap;
     private Graphics? _graphics;
-    private TaskbarNative.Placement? _lastPresented;
     public Graphics Graphics => _graphics ?? throw new ObjectDisposedException(nameof(LayerBuffer));
     public int Width { get; }
     public int Height { get; }
@@ -48,20 +47,14 @@ internal sealed class LayerBuffer : IDisposable
         catch { Dispose(); throw; }
     }
 
-    public unsafe bool Present(IntPtr hwnd, TaskbarNative.Placement p)
+    public bool Present(IntPtr hwnd, TaskbarNative.Placement p)
     {
         var dst = new TaskbarNative.Point(p.X, p.Y);
         var src = new TaskbarNative.Point(0, 0);
         var size = new Size { Cx = Width, Cy = Height };
         var blend = new Blend { Alpha = 255, Format = 1 };
         Graphics.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
-        // Pixels-only updates do not pass a position/size unless it actually changed.
-        bool geometryChanged = _lastPresented != p;
-        bool ok = UpdateLayeredWindow(hwnd, IntPtr.Zero,
-            geometryChanged ? (IntPtr)(&dst) : IntPtr.Zero,
-            geometryChanged ? (IntPtr)(&size) : IntPtr.Zero, _dc, ref src, 0, ref blend, 2);
-        if (ok) _lastPresented = p;
-        return ok;
+        return UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, _dc, ref src, 0, ref blend, 2);
     }
 
     public void Dispose()
@@ -80,6 +73,6 @@ internal sealed class LayerBuffer : IDisposable
     [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteDC(IntPtr dc);
     [DllImport("user32.dll", SetLastError=true)] [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dcDst, IntPtr dst, IntPtr size,
+    private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dcDst, ref TaskbarNative.Point dst, ref Size size,
         IntPtr dcSrc, ref TaskbarNative.Point src, uint colorKey, ref Blend blend, uint flags);
 }

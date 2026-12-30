@@ -26,6 +26,8 @@ internal sealed class ProcessAudio : IDisposable
     }
     public string Status => _status;
     public int CapturedPid => _capturedPid;
+    public int DesiredPid => _desiredPid;
+    public bool AnalysisEnabled => _analysisEnabled;
     public void SetAnalysisEnabled(bool enabled) => _analysisEnabled = enabled;
     public void SetTarget(int pid)
     {

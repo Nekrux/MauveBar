@@ -60,7 +60,11 @@ internal sealed class Widget : IDisposable
     private long _nextPlacement, _lastOrderCheck, _foregroundChangedAt, _hiddenSince = -1, _scanDeadline, _audioResumeAfter;
     private readonly PresentationPolicy.Guard _presentation = new();
     private bool _presentationHidden, _manualSuspend;
-    private int _frames;
+    private int _frames, _presentedFrames, _failedFrames;
+    private readonly PlaybackDisplay _playbackDisplay = new();
+    private bool _displayPlaying;
+    private float _spectrumPeak;
+    private long _coverRetryAt;
     private double _lastFrameMs, _peakFrameMs;
     private long _lastRestoreMs, _desktopDetectedAt = -1, _lastTick, _maxTickGap;
     private long _feedbackUntil;
@@ -75,7 +79,9 @@ internal sealed class Widget : IDisposable
     public string PlacementStatus { get; private set; } = "Ricerca della taskbar";
     public string RenderStatus { get; private set; } = "In attesa";
     public bool ManuallySuspended => _manualSuspend;
-    public string PerformanceStatus => $"Frame: {_frames} · ultimo {_lastFrameMs:F1} ms · max {_peakFrameMs:F1} ms | ripristino dopo rilevamento desktop: {_lastRestoreMs} ms | max intervallo timer: {_maxTickGap} ms";
+    public string CoverRenderStatus { get; private set; } = "In attesa";
+    public string PlaybackRenderStatus => $"Icona: {(_displayPlaying ? "pausa" : "play")} | picco visualizzatore: {_spectrumPeak:F2}";
+    public string PerformanceStatus => $"Frame: {_frames} (OK {_presentedFrames}, errori {_failedFrames}) · ultimo {_lastFrameMs:F1} ms · max {_peakFrameMs:F1} ms | ripristino dopo rilevamento desktop: {_lastRestoreMs} ms | max intervallo timer: {_maxTickGap} ms";
     public Widget(Settings settings, MediaService media, ProcessAudio audio, Spectrum spectrum)
     {
         _settings = settings; _media = media; _audio = audio; _spectrum = spectrum;
@@ -225,7 +231,8 @@ internal sealed class Widget : IDisposable
         if (_visible || TaskbarNative.NativeVisible(_window.Handle))
         {
             TaskbarNative.Hide(_window.Handle);
-            Array.Clear(_levels);
+            Array.Clear(_levels); _spectrumPeak = 0;
+            _playbackDisplay.Reset();
         }
         _visible = false;
         if (_hiddenSince < 0) _hiddenSince = now;
@@ -243,6 +250,8 @@ internal sealed class Widget : IDisposable
             if (state.SelectedSource != _settings.Source || state.SelectedRoute != _settings.Route || state.ExactId != _settings.ExactSessionId)
                 state = MediaState.Empty;
             if (_lastState == null || !Equals(_lastState with { Progress = state.Progress }, state)) _dirty = true;
+            if (_lastState == null || _lastState.SessionId != state.SessionId || _lastState.AudioPid != state.AudioPid)
+                _playbackDisplay.Reset();
             _lastState = state;
             IntPtr foreground = TaskbarNative.Foreground;
             bool changedForeground = foreground != _foreground;
@@ -253,7 +262,9 @@ internal sealed class Widget : IDisposable
                 _nextPlacement = now + (_visible ? 100 : 50);
                 UpdatePlacement(now, state, foreground, changedForeground);
             }
-            bool audioWanted = _settings.Visualizer && (state.Playing || !state.HasSession) && state.AudioPid > 0;
+            // The chosen process is the only source of real samples. Do not shut down
+            // capture because an SMTC provider says Paused/Changing while audio is playing.
+            bool audioWanted = _settings.Visualizer && state.AudioPid > 0;
             bool grace = _hiddenSince >= 0 && now - _hiddenSince < 1500;
             bool audioReady = _visible && now >= _audioResumeAfter;
             bool keepExisting = (_visible || grace) && _audio.CapturedPid == state.AudioPid;
@@ -268,17 +279,28 @@ internal sealed class Widget : IDisposable
             }
             var cover = _media.Cover;
             var img = state.HasSession && cover.Key == state.TrackKey ? cover.Image : null;
-            if (!ReferenceEquals(img, _lastImage))
+            if (!ReferenceEquals(img, _lastImage) || (img != null && _cover == null && now >= _coverRetryAt))
             {
                 _cover?.Dispose(); _cover = null; _lastImage = img;
-                if (img != null) { try { _cover = ConvertImage(img); } catch { } }
+                CoverRenderStatus = img == null ? "Nessuna immagine per il brano corrente" : "Conversione copertina";
+                if (img != null)
+                {
+                    try { _cover = ConvertImage(img); CoverRenderStatus = "Immagine pronta per il rendering"; }
+                    catch (Exception ex)
+                    {
+                        CoverRenderStatus = $"Conversione fallita (0x{ex.HResult:X8})";
+                        _coverRetryAt = now + 2500;
+                    }
+                }
                 _dirty = true;
             }
+            _spectrumPeak = 0;
             if (_settings.Visualizer)
             {
-                if (audioWanted) _spectrum.CopyTo(_read); else Array.Clear(_read);
+                if (audioWanted && _audio.CapturedPid == state.AudioPid) _spectrum.CopyTo(_read); else Array.Clear(_read);
                 for (int i = 0; i < _levels.Length; i++)
                 {
+                    _spectrumPeak = Math.Max(_spectrumPeak, _read[i]);
                     float target = (float)Math.Clamp(_read[i] * _settings.Sensitivity, 0, 1);
                     float next = _levels[i] + (target - _levels[i]) * (target > _levels[i] ? .8f : .4f);
                     if (next < .025f) next = 0;
@@ -286,6 +308,9 @@ internal sealed class Widget : IDisposable
                     { _levels[i] = next; _dirty = true; }
                 }
             }
+            bool playing = _playbackDisplay.Resolve(state.Playing, state.HasSession, _spectrumPeak > .12f,
+                _media.CommandRejected, now);
+            if (playing != _displayPlaying) { _displayPlaying = playing; _dirty = true; }
             double fraction = state.Progress.Available ? state.Progress.Fraction(now) : -1;
             if (Math.Abs(fraction - _lastFraction) >= .002 || (fraction < 0 && _lastFraction >= 0)) _dirty = true;
             if (_feedbackControl >= 0 && now >= _feedbackUntil) { _feedbackControl = -1; _dirty = true; }
@@ -387,7 +412,7 @@ internal sealed class Widget : IDisposable
             g.FillRectangle(hit, r);
             using var glyph = new SolidBrush(enabled ? white : Color.FromArgb(85, white));
             float cx = r.Left+r.Width/2, cy=r.Top+r.Height/2, d=6.5f*s;
-            if (i == 1 && state.Playing)
+            if (i == 1 && _displayPlaying)
             {
                 g.FillRectangle(glyph, cx-4.8f*s, cy-d, 3.2f*s, 2*d);
                 g.FillRectangle(glyph, cx+1.6f*s, cy-d, 3.2f*s, 2*d);
@@ -419,8 +444,8 @@ internal sealed class Widget : IDisposable
                 g.FillRectangle(level>.025f?mauve:idle, x0+i*slot, y, Math.Max(1,slot-1.6f*s), h);
             }
         }
-        if (_buffer.Present(_window.Handle,p)) { _dirty = false; RenderStatus = "Layered HWND · alpha per pixel"; }
-        else { _dirty = true; RenderStatus = $"UpdateLayeredWindow: errore {Marshal.GetLastPInvokeError()}"; }
+        if (_buffer.Present(_window.Handle,p)) { _dirty = false; _presentedFrames++; RenderStatus = "Layered HWND · frame aggiornato"; }
+        else { int err = Marshal.GetLastPInvokeError(); _dirty = true; _failedFrames++; RenderStatus = $"UpdateLayeredWindow: errore {err}"; }
         _lastFrameMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         _peakFrameMs = Math.Max(_peakFrameMs, _lastFrameMs);
         _frames++;
@@ -435,8 +460,10 @@ internal sealed class Widget : IDisposable
             if (!_buttons[i].Contains(x,y)) continue;
             bool enabled=i==0?state.Previous:i==1?state.Toggle:state.Next;
             if (!enabled) return;
-            _feedbackControl=i; _feedbackUntil=Environment.TickCount64+180; _dirty=true;
-            _media.Command(i==0?MediaAction.Previous:i==1?MediaAction.Toggle:MediaAction.Next);
+            if (!_media.Command(i==0?MediaAction.Previous:i==1?MediaAction.Toggle:MediaAction.Next)) return;
+            long now = Environment.TickCount64;
+            _feedbackControl=i; _feedbackUntil=now+180; _dirty=true;
+            if (i == 1) _playbackDisplay.ToggleIntent(!_displayPlaying, now);
             Tick(); return;
         }
     }

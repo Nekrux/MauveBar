@@ -17,6 +17,7 @@ internal sealed record MediaState(
 {
     public string TrackKey { get; init; } = "";
     public TrackProgress Progress { get; init; }
+    public string PlaybackStatus { get; init; } = "Non disponibile";
     public bool HasSession => SessionId.Length > 0;
     public PlayerSource? SelectedSource { get; init; }
     public AudioRoute? SelectedRoute { get; init; }
@@ -36,7 +37,7 @@ internal sealed class MediaService : IDisposable
     private volatile string _metadataStatus = "In attesa";
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _wake = new(0, 1), _metaWake = new(0, 1);
-    private int _commandBusy, _sessionDirty = 1;
+    private int _commandBusy, _sessionDirty = 1, _commandResult;
     private volatile bool _suspended;
     private readonly Task _loop, _metadataLoop;
     private readonly CoverService _cover = new();
@@ -53,6 +54,7 @@ internal sealed class MediaService : IDisposable
         }
     }
     public string CommandStatus => _commandStatus;
+    public bool CommandRejected => Volatile.Read(ref _commandResult) == 3;
     public string MetadataStatus => _metadataStatus;
     public bool Suspended => _suspended;
     public void SetSuspended(bool suspended)
@@ -198,7 +200,7 @@ internal sealed class MediaService : IDisposable
                         next = new(selected.Id, "", "", playing, controls?.IsPreviousEnabled ?? false,
                             (controls?.IsPlayEnabled ?? false) || (controls?.IsPauseEnabled ?? false) || (controls?.IsPlayPauseToggleEnabled ?? false),
                             controls?.IsNextEnabled ?? false, previousPid, ids, "Sessione musicale attiva")
-                            { Progress = ReadProgress(selected.Session, playing) };
+                            { Progress = ReadProgress(selected.Session, playing), PlaybackStatus = info?.PlaybackStatus.ToString() ?? "Non disponibile" };
                     }
                     if (ReferenceEquals(settings, _settings) && !token.IsCancellationRequested)
                         _state = next with { SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
@@ -279,19 +281,21 @@ internal sealed class MediaService : IDisposable
         catch { return default; }
     }
 
-    public void Command(MediaAction action)
+    public bool Command(MediaAction action)
     {
         var target = _target; var settings = _settings;
         if (_suspended || target == null || target.Source != settings.Source || target.Route != settings.Route || target.ExactId != settings.ExactSessionId
-            || _stop.IsCancellationRequested) return;
-        if (Interlocked.CompareExchange(ref _commandBusy, 1, 0) != 0) return;
+            || _stop.IsCancellationRequested) return false;
+        if (Interlocked.CompareExchange(ref _commandBusy, 1, 0) != 0) return false;
+        Volatile.Write(ref _commandResult, 1);
+        _commandStatus = "Comando in corso";
         _ = Task.Run(async () =>
         {
             long start = Environment.TickCount64;
             try
             {
-                if (_stop.IsCancellationRequested || !ReferenceEquals(target, _target)) return;
-                _commandStatus = "Comando in corso";
+                if (_stop.IsCancellationRequested || !ReferenceEquals(target, _target))
+                { Volatile.Write(ref _commandResult, 3); return; }
                 bool accepted = action switch
                 {
                     MediaAction.Previous => await target.Session.TrySkipPreviousAsync(),
@@ -299,15 +303,17 @@ internal sealed class MediaService : IDisposable
                     MediaAction.Next => await target.Session.TrySkipNextAsync(),
                     _ => false
                 };
+                Volatile.Write(ref _commandResult, accepted ? 2 : 3);
                 _commandStatus = (accepted ? "Comando accettato" : "Comando non accettato") + $" · {Environment.TickCount64-start} ms";
             }
-            catch (Exception ex) { _commandStatus = $"Comando non riuscito (0x{ex.HResult:X8})"; }
+            catch (Exception ex) { Volatile.Write(ref _commandResult, 3); _commandStatus = $"Comando non riuscito (0x{ex.HResult:X8})"; }
             finally
             {
                 Interlocked.Exchange(ref _commandBusy, 0);
                 Wake(_wake); Wake(_metaWake);
             }
         });
+        return true;
     }
 
     private static async Task<bool> ToggleAsync(Session session)

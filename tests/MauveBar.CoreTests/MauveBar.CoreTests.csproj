@@ -12,5 +12,6 @@
     <Compile Include="../../src/MauveBar/TrackProgress.cs" Link="TrackProgress.cs" />
     <Compile Include="../../src/MauveBar/CenterAnchor.cs" Link="CenterAnchor.cs" />
     <Compile Include="../../src/MauveBar/PresentationPolicy.cs" Link="PresentationPolicy.cs" />
+    <Compile Include="../../src/MauveBar/PlaybackDisplay.cs" Link="PlaybackDisplay.cs" />
   </ItemGroup>
 </Project>

@@ -109,19 +109,24 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.4.0 · Windows {Environment.OSVersion.Version}
+MauveBar 0.4.1 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}
+Stato riproduzione SMTC: {state.PlaybackStatus} ({(state.Playing ? "in riproduzione" : "non in riproduzione")})
 Metadati: {_media?.MetadataStatus}
 Copertina: {_media?.Cover.Status}
+Rendering copertina: {_widget?.CoverRenderStatus}
 Timeline: {(state.Progress.Available ? $"{state.Progress.Fraction(Environment.TickCount64):P0} / {state.Progress.Duration:F0}s" : "Non fornita dalla sorgente")}
 Comando: {_media?.CommandStatus}
 PID richiesto: {state.AudioPid}
+PID chiesto al catturatore: {_audio?.DesiredPid}
 PID acquisito: {_audio?.CapturedPid}
+FFT attiva: {_audio?.AnalysisEnabled}
 Audio: {_audio?.Status}
 Taskbar: {_widget?.PlacementStatus}
 Rendering: {_widget?.RenderStatus}
+Stato visivo: {_widget?.PlaybackRenderStatus}
 Prestazioni: {_widget?.PerformanceStatus}
 Media sospesi manualmente: {_media?.Suspended}
 RAM residente: {memory:F1} MiB | privata: {privateMemory:F1} MiB
