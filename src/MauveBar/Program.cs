@@ -1,0 +1,259 @@
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+
+namespace MauveBar;
+
+internal sealed class Program : Application
+{
+    private Settings _settings = Settings.Load();
+    private Spectrum? _spectrum;
+    private ProcessAudio? _audio;
+    private MediaService? _media;
+    private Widget? _widget;
+    private SettingsWindow? _settingsWindow;
+    private Forms.NotifyIcon? _tray;
+    private Forms.ContextMenuStrip? _menu;
+    private bool _shuttingDown;
+
+    [STAThread]
+    public static void Main()
+    {
+        using var mutex = new Mutex(true, @"Local\MauveBar_0_1", out bool firstInstance);
+        if (!firstInstance) { MessageBox.Show("MauveBar è già in esecuzione. Controlla l'icona accanto all'orologio."); return; }
+        var app = new Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        try { app.Run(); }
+        catch (Exception ex) { MessageBox.Show($"Avvio non riuscito: {ex.Message}", "MauveBar", MessageBoxButton.OK, MessageBoxImage.Error); }
+        finally { app.Cleanup(); }
+    }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        _spectrum = new Spectrum();
+        _media = new MediaService(_settings);
+        _audio = new ProcessAudio(_spectrum);
+        _widget = new Widget(_settings, _media, _audio, _spectrum);
+
+        _menu = new Forms.ContextMenuStrip();
+        _menu.Items.Add("Impostazioni", null, (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings)));
+        _menu.Items.Add("Esci", null, (_, _) => Dispatcher.BeginInvoke(new Action(ShutdownSafely)));
+        _tray = new Forms.NotifyIcon
+        {
+            Icon = System.Drawing.SystemIcons.Application,
+            Text = "MauveBar · widget musicale", ContextMenuStrip = _menu, Visible = true
+        };
+        _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings));
+
+        // First-run settings can be opened from the tray; don't steal foreground by default.
+    }
+
+    private void ShowSettings()
+    {
+        if (_shuttingDown) return;
+        if (_settingsWindow != null) { _settingsWindow.Activate(); return; }
+        _settingsWindow = new SettingsWindow(_settings, Apply, Diagnostic);
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Show();
+        _settingsWindow.Activate();
+    }
+
+    private void Apply(Settings settings)
+    {
+        settings = settings.Normalize();
+        // Saving settings is local, with no background services or registry changes.
+        settings.Save();
+        _settings = settings;
+        _media?.SetSettings(settings);
+        _widget?.ApplySettings(settings);
+    }
+
+    private string Diagnostic()
+    {
+        var state = _media?.State ?? MediaState.Empty;
+        using var self = Process.GetCurrentProcess();
+        double memory = self.WorkingSet64 / (1024d * 1024);
+        double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
+        return $"""
+MauveBar 0.1.0 · Windows {Environment.OSVersion.Version}
+Sorgente: {_settings.Source} / audio: {_settings.Route}
+Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
+Media: {state.Status}
+Comando: {_media?.CommandStatus}
+PID richiesto: {state.AudioPid}
+PID acquisito: {_audio?.CapturedPid}
+Audio: {_audio?.Status}
+Taskbar: {_widget?.PlacementStatus}
+RAM residente: {memory:F1} MiB | privata: {privateMemory:F1} MiB
+Handle: {self.HandleCount}
+ID delle sessioni Windows (nessun titolo/brano):
+{(state.ObservedIds.Length == 0 ? "(nessuna)" : state.ObservedIds)}
+""";
+    }
+
+    private void ShutdownSafely()
+    {
+        Cleanup(); Shutdown();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        Cleanup(); base.OnExit(e);
+    }
+
+    private void Cleanup()
+    {
+        if (_shuttingDown) return;
+        _shuttingDown = true;
+        try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
+        try { _menu?.Dispose(); } catch { }
+        try { _settingsWindow?.Close(); } catch { }
+        try { _widget?.Dispose(); } catch { }
+        try { _audio?.Dispose(); } catch { }
+        try { _media?.Dispose(); } catch { }
+    }
+}
+
+internal sealed class SettingsWindow : Window
+{
+    private readonly ComboBox _source, _route, _anchor;
+    private readonly TextBox _offset, _width, _exactId;
+    private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen;
+    private readonly Slider _sensitivity;
+    private readonly TextBlock _gainLabel, _feedback;
+    private readonly TextBox _diagnostics;
+    private readonly DispatcherTimer _timer;
+    private readonly Action<Settings> _apply;
+    private readonly Func<string> _diagnostic;
+
+    public SettingsWindow(Settings settings, Action<Settings> apply, Func<string> diagnostic)
+    {
+        _apply = apply; _diagnostic = diagnostic;
+        Title = "MauveBar — Impostazioni";
+        Width = 440; Height = 670; MinWidth = 370; MinHeight = 450;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Background = Palette.Base; Foreground = Palette.Text; FontFamily = new FontFamily("Segoe UI");
+        var root = new StackPanel { Margin = new Thickness(22) };
+        var top = Palette.TextLine("MauveBar", 23); top.FontWeight = FontWeights.SemiBold; root.Children.Add(top);
+        root.Children.Add(new TextBlock
+        {
+            Text = "Il tuo player, sulla barra delle applicazioni.",
+            Foreground = Palette.Muted, FontSize = 12, Margin = new Thickness(0, 3, 0, 16)
+        });
+        Section(root, "Player");
+        _source = Combo(root, "Sorgente musicale", new[] { "Spotifast", "Spotify", "Soloist / Spotifast Soloist" }, (int)settings.Source);
+        _route = Combo(root, "Processo audio (solo con Spotifast)", new[] { "Automatico · preferisci Soloist se avviato", "Spotifast", "Soloist" }, (int)settings.Route);
+        _exactId = Field(root, "ID esatto della sessione (opzionale; lascia vuoto per auto)", settings.ExactSessionId);
+        _exactId.MaxLength = 512;
+        _source.SelectionChanged += (_, _) =>
+        {
+            _route.IsEnabled = _source.SelectedIndex == (int)PlayerSource.Spotifast;
+            _exactId.Text = "";
+        };
+        _route.IsEnabled = _source.SelectedIndex == (int)PlayerSource.Spotifast;
+        Section(root, "Taskbar");
+        _anchor = Combo(root, "Posizione", new[] { "Da destra", "Da sinistra" }, (int)settings.Anchor);
+        var dimensions = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+        dimensions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dimensions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var left = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+        var right = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
+        dimensions.Children.Add(left); Grid.SetColumn(right, 1); dimensions.Children.Add(right);
+        _offset = Field(left, "Distanza dal bordo (px logici)", settings.Offset.ToString());
+        _width = Field(right, "Larghezza (px logici)", settings.Width.ToString());
+        root.Children.Add(dimensions);
+        _spectrum = Check(root, "Visualizzatore audio", settings.Visualizer);
+        _hideIdle = Check(root, "Nascondi se nessuna sorgente è disponibile", settings.HideWhenNoSource);
+        _hideFullscreen = Check(root, "Sospendi il widget a schermo intero", settings.HideInFullscreen);
+        _gainLabel = Palette.TextLine($"Sensibilità delle barre: {settings.Sensitivity:F1}×", 12, Palette.Muted);
+        _gainLabel.Margin = new Thickness(0, 8, 0, 0); root.Children.Add(_gainLabel);
+        _sensitivity = new Slider { Minimum = .5, Maximum = 2, Value = settings.Sensitivity, TickFrequency = .1, IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
+        _sensitivity.ValueChanged += (_, _) => _gainLabel.Text = $"Sensibilità delle barre: {_sensitivity.Value:F1}×";
+        root.Children.Add(_sensitivity);
+        var applyButton = new Button { Content = "Applica", Padding = new Thickness(14, 7, 14, 7), Background = Palette.Accent, Foreground = Palette.Base, BorderThickness = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 10, 0, 4) };
+        applyButton.Click += (_, _) => ApplySettings(); root.Children.Add(applyButton);
+        _feedback = Palette.TextLine("", 11, Palette.Accent); root.Children.Add(_feedback);
+        Section(root, "Diagnostica locale");
+        _diagnostics = new TextBox
+        {
+            IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, Height = 112,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Palette.Surface,
+            Foreground = Palette.Text, BorderThickness = new Thickness(0), Padding = new Thickness(8)
+        };
+        root.Children.Add(_diagnostics);
+        var copy = new Button { Content = "Copia diagnostica", Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(10, 5, 10, 5), HorizontalAlignment = HorizontalAlignment.Left };
+        copy.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(_diagnostic()); _feedback.Text = "Diagnostica copiata."; }
+            catch { _feedback.Text = "Appunti non disponibili. Riprova."; }
+        };
+        root.Children.Add(copy);
+        var scroll = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = scroll;
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
+        _timer.Tick += (_, _) => RefreshDiagnostic();
+        Closed += (_, _) => _timer.Stop();
+        RefreshDiagnostic(); _timer.Start();
+    }
+
+    private void RefreshDiagnostic()
+    {
+        if (!_diagnostics.IsKeyboardFocusWithin)
+        {
+            try { _diagnostics.Text = _diagnostic(); } catch { _diagnostics.Text = "Diagnostica non disponibile."; }
+        }
+    }
+
+    private void ApplySettings()
+    {
+        if (!int.TryParse(_offset.Text, out int offset) || offset < 0 || offset > 3000 ||
+            !int.TryParse(_width.Text, out int width) || width < 240 || width > 560)
+        {
+            _feedback.Text = "Distanza 0–3000; larghezza 240–560.";
+            return;
+        }
+        try
+        {
+            _apply(new Settings
+            {
+                Source = (PlayerSource)_source.SelectedIndex, Route = (AudioRoute)_route.SelectedIndex, ExactSessionId = _exactId.Text,
+                Anchor = (BarAnchor)_anchor.SelectedIndex, Offset = offset, Width = width,
+                Visualizer = _spectrum.IsChecked == true, HideWhenNoSource = _hideIdle.IsChecked == true,
+                HideInFullscreen = _hideFullscreen.IsChecked == true, Sensitivity = _sensitivity.Value
+            });
+            _feedback.Text = "Impostazioni applicate.";
+        }
+        catch (Exception ex) { _feedback.Text = $"Impossibile salvare: {ex.Message}"; }
+    }
+
+    private static void Section(Panel panel, string title)
+    {
+        var t = Palette.TextLine(title, 14, Palette.Accent);
+        t.FontWeight = FontWeights.SemiBold; t.Margin = new Thickness(0, 12, 0, 4); panel.Children.Add(t);
+    }
+
+    private static ComboBox Combo(Panel panel, string label, string[] items, int selected)
+    {
+        panel.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = Palette.Muted, Margin = new Thickness(0, 5, 0, 3), TextWrapping = TextWrapping.Wrap });
+        var combo = new ComboBox { ItemsSource = items, SelectedIndex = selected, MinHeight = 28, Padding = new Thickness(5, 2, 5, 2) };
+        panel.Children.Add(combo); return combo;
+    }
+
+    private static TextBox Field(Panel panel, string label, string initial)
+    {
+        panel.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap });
+        var box = new TextBox { Text = initial, MinHeight = 28, Margin = new Thickness(0, 3, 0, 4), Padding = new Thickness(4) };
+        panel.Children.Add(box); return box;
+    }
+
+    private static CheckBox Check(Panel panel, string label, bool initial)
+    {
+        var box = new CheckBox { Content = label, IsChecked = initial, Foreground = Palette.Text, Margin = new Thickness(0, 7, 0, 0) };
+        panel.Children.Add(box); return box;
+    }
+}

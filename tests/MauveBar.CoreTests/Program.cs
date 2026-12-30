@@ -1,0 +1,57 @@
+using System;
+using System.Linq;
+using MauveBar;
+using Row = MauveBar.SourceRules.ProcessRow;
+
+int passed = 0;
+void Check(bool ok, string description)
+{
+    if (!ok) throw new Exception("FAIL: " + description);
+    Console.WriteLine("OK: " + description);
+    passed++;
+}
+
+Check(SourceRules.Matches(@"C:\Music\Spotifast.exe", PlayerSource.Spotifast), "Spotifast desktop path");
+Check(SourceRules.Matches("com.crmne.spotifast", PlayerSource.Spotifast), "Spotifast application ID");
+Check(SourceRules.Matches("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", PlayerSource.Spotify), "Spotify Store AUMID");
+Check(SourceRules.Matches("spotify.exe", PlayerSource.Spotify), "Spotify desktop");
+Check(SourceRules.Matches("soloist.exe", PlayerSource.Soloist), "Soloist");
+Check(!SourceRules.Matches("firefox.exe", PlayerSource.Spotifast), "Exclude Firefox from Spotifast");
+Check(!SourceRules.Matches("firefox.exe", PlayerSource.Spotify), "Exclude Firefox from Spotify");
+Check(!SourceRules.Matches("Spotify-helper-other.exe", PlayerSource.Spotify), "No substring match");
+Check(!SourceRules.Matches("C:\\Games\\VALORANT.exe", PlayerSource.Soloist), "Exclude Valorant");
+Check(!SourceRules.Matches("spotify.exe", PlayerSource.Spotifast), "Spotify and Spotifast are distinct");
+Check(SourceRules.Matches("custom-player-id", PlayerSource.Spotifast, "custom-player-id"), "Exact session binding");
+Check(!SourceRules.Matches("spotify.exe", PlayerSource.Spotify, "custom-player-id"), "Exact binding does not fall back");
+
+Row[] processes =
+{
+    new(99, 0, "explorer.exe"),
+    new(200, 99, "Spotify.exe"),
+    new(201, 200, "Spotify.exe"),
+    new(300, 99, "spotifast.exe"),
+    new(301, 300, "soloist.exe"),
+    new(500, 99, "firefox.exe")
+};
+Check(SourceRules.SelectAudioPid(processes, PlayerSource.Spotify, AudioRoute.Auto) == 200, "Spotify root includes children");
+Check(SourceRules.SelectAudioPid(processes, PlayerSource.Spotifast, AudioRoute.Auto) == 301, "Auto chooses Soloist");
+Check(SourceRules.SelectAudioPid(processes, PlayerSource.Spotifast, AudioRoute.Spotifast) == 300, "Explicit Spotifast process");
+Check(SourceRules.SelectAudioPid(processes, PlayerSource.Soloist, AudioRoute.Auto) == 301, "Explicit Soloist process");
+Check(SourceRules.SelectAudioPid(processes.Where(p => p.Id >= 500).ToArray(), PlayerSource.Spotifast, AudioRoute.Auto) == 0, "No system fallback");
+
+var spectrum = new Spectrum();
+float[] bands = new float[Spectrum.Bands];
+spectrum.CopyTo(bands);
+Check(bands.All(x => x == 0), "Initial spectrum is silent");
+for (int i = 0; i < Spectrum.Size; i++) spectrum.Push(0.5 * Math.Sin(2 * Math.PI * 1000 * i / 44100));
+spectrum.Calculate(); spectrum.CopyTo(bands);
+int peak = Array.IndexOf(bands, bands.Max());
+Check(peak >= 5 && peak <= 7 && bands[peak] > .7f, "1000 Hz peak in middle bands");
+Check(bands.All(x => float.IsFinite(x) && x >= 0 && x <= 1), "All output levels bounded");
+spectrum.Reset();
+spectrum.CopyTo(bands);
+Check(bands.All(x => x == 0), "Reset clears published frames");
+for (int i = 0; i < Spectrum.Size * 2; i++) spectrum.Push(0);
+spectrum.Calculate(); spectrum.CopyTo(bands);
+Check(bands.All(x => x == 0), "Silence stays silent");
+Console.WriteLine($"{passed} checks passed.");
