@@ -1,297 +1,361 @@
 using System;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Forms = System.Windows.Forms;
 
 namespace MauveBar;
 
-internal static class Palette
+internal sealed class Widget : IDisposable
 {
-    public static readonly Brush Base = Make("#1E1E2E");
-    public static readonly Brush Surface = Make("#313244");
-    public static readonly Brush Text = Make("#CDD6F4");
-    public static readonly Brush Muted = Make("#A6ADC8");
-    public static readonly Brush Accent = Make("#CBA6F7");
-    public static readonly Brush Dim = Make("#585B70");
-    public static readonly Brush Transparent = Brushes.Transparent;
-    private static Brush Make(string color)
+    private sealed class Overlay : Forms.NativeWindow, IDisposable
     {
-        var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
-        b.Freeze(); return b;
-    }
-    public static TextBlock TextLine(string text, double size, Brush? brush = null)
-        => new() { Text = text, FontSize = size, Foreground = brush ?? Text, TextTrimming = TextTrimming.CharacterEllipsis };
-}
-
-internal sealed class SpectrumView : FrameworkElement
-{
-    private readonly float[] _read = new float[Spectrum.Bands];
-    private readonly float[] _display = new float[Spectrum.Bands];
-    private readonly Spectrum _spectrum;
-    public SpectrumView(Spectrum spectrum)
-    {
-        _spectrum = spectrum; SnapsToDevicePixels = true; IsHitTestVisible = false;
-    }
-    public void Refresh(double gain)
-    {
-        _spectrum.CopyTo(_read);
-        bool changed = false;
-        for (int i = 0; i < _display.Length; i++)
+        private readonly Widget _owner;
+        public Overlay(Widget owner)
         {
-            float target = (float)Math.Clamp(_read[i] * gain, 0, 1);
-            float old = _display[i];
-            float next = target > old ? old + (target - old) * .75f : old + (target - old) * .32f;
-            if (next < .02f) next = 0;
-            if (Math.Abs(next - old) >= .008f || (next == 0 && old != 0))
-            { _display[i] = next; changed = true; }
+            _owner = owner;
+            CreateHandle(new Forms.CreateParams { Caption = "MauveBar widget", X = -32000, Y = -32000,
+                Width = 1, Height = 1, Style = unchecked((int)0x80000000),
+                ExStyle = 0x08000000 | 0x00000080 | 0x00080000 | 0x00000008 });
         }
-        if (changed) InvalidateVisual();
-    }
-    public void Clear()
-    {
-        bool nonzero = false;
-        foreach (float f in _display) if (f != 0) { nonzero = true; break; }
-        if (!nonzero) return;
-        Array.Clear(_display); InvalidateVisual();
-    }
-    protected override void OnRender(DrawingContext dc)
-    {
-        base.OnRender(dc);
-        double height = Math.Max(1, ActualHeight - 2);
-        double space = ActualWidth / Spectrum.Bands;
-        double width = Math.Max(1, space - 1.7);
-        for (int i = 0; i < Spectrum.Bands; i++)
+        protected override void WndProc(ref Forms.Message m)
         {
-            double h = Math.Max(2, height * _display[i]);
-            double x = i * space + (space - width) / 2;
-            dc.DrawRoundedRectangle(_display[i] > .025f ? Palette.Accent : Palette.Dim, null,
-                new Rect(x, (ActualHeight - h) / 2, width, h), 1.2, 1.2);
+            if (m.Msg == 0x0021) { m.Result = new IntPtr(3); return; } // MA_NOACTIVATE
+            if (m.Msg == 0x0202) // WM_LBUTTONUP, local client pixels
+            {
+                int packed = unchecked((int)m.LParam.ToInt64());
+                _owner.Click((short)(packed & 0xFFFF), (short)(packed >> 16));
+                m.Result = IntPtr.Zero; return;
+            }
+            base.WndProc(ref m);
         }
+        public void Dispose() => DestroyHandle();
     }
-}
 
-internal sealed class Widget : Window, IDisposable
-{
     private readonly MediaService _media;
     private readonly ProcessAudio _audio;
-    private readonly SpectrumView _bars;
-    private readonly CoverView _cover;
-    private readonly Border _surface;
-    private readonly TaskbarLayout _taskbarLayout = new();
-    private IntPtr _foreground, _fullscreenCandidate;
-    private long _fullscreenSince, _lastRaise = -10000;
-    private readonly TextBlock _title, _artist;
-    private readonly Button _previous, _toggle, _next;
-    private readonly Path _toggleIcon;
-    private readonly DispatcherTimer _layoutTimer, _renderTimer;
+    private readonly Spectrum _spectrum;
+    private readonly Overlay _window;
+    private readonly TaskbarLayout _layout = new();
+    private readonly DispatcherTimer _timer;
+    private readonly float[] _read = new float[Spectrum.Bands], _levels = new float[Spectrum.Bands];
+    private readonly RectangleF[] _buttons = new RectangleF[3];
     private Settings _settings;
-    private IntPtr _hwnd;
-    private long _hiddenSince = -1;
+    private LayerBuffer? _buffer;
+    private Bitmap? _cover;
+    private BitmapSource? _lastImage;
     private MediaState? _lastState;
-    private bool _disposed, _windowConfigured, _renderAudio;
-    private TaskbarNative.Placement? _lastPlacement;
-    public string PlacementStatus { get; private set; } = "Ricerca della taskbar...";
-
-    private static readonly Geometry PrevIcon = Shape("M 2,3 L 4,3 L 4,13 L 2,13 Z M 13,3 L 5,8 L 13,13 Z");
-    private static readonly Geometry NextIcon = Shape("M 12,3 L 14,3 L 14,13 L 12,13 Z M 3,3 L 11,8 L 3,13 Z");
-    private static readonly Geometry PlayIcon = Shape("M 5,2 L 14,8 L 5,14 Z");
-    private static readonly Geometry PauseIcon = Shape("M 4,2 L 7,2 L 7,14 L 4,14 Z M 10,2 L 13,2 L 13,14 L 10,14 Z");
-    private static Geometry Shape(string data) { var g = Geometry.Parse(data); g.Freeze(); return g; }
-
+    private long _nextPlacement, _lastRaise, _occludedSince = -1, _hiddenSince = -1, _scanDeadline;
+    private long _feedbackUntil;
+    private int _feedbackControl = -1;
+    private bool _visible, _dirty = true, _disposed, _scanSettled;
+    private IntPtr _bar, _foreground;
+    private TaskbarNative.Rect _barRect;
+    private TaskbarNative.Placement? _placement;
+    private int? _centralLeft;
+    private double _lastFraction = -1;
+    private string _anchorStatus = "Ricerca della taskbar";
+    public string PlacementStatus { get; private set; } = "Ricerca della taskbar";
+    public string RenderStatus { get; private set; } = "In attesa";
     public Widget(Settings settings, MediaService media, ProcessAudio audio, Spectrum spectrum)
     {
-        _settings = settings; _media = media; _audio = audio;
-        Title = "MauveBar";
-        Width = settings.Width; Height = 36;
-        Left = -10000; Top = -10000;
-        WindowStartupLocation = WindowStartupLocation.Manual;
-        WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
-        ShowInTaskbar = false; ShowActivated = false; Topmost = true;
-        // Per-pixel alpha, no blur, no backdrop capture.
-        AllowsTransparency = true;
-        Background = Brushes.Transparent; FontFamily = new FontFamily("Segoe UI");
-        UseLayoutRounding = true; SnapsToDevicePixels = true;
-
-        var grid = new Grid { Margin = new Thickness(4, 0, 5, 0) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _cover = new CoverView { Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(_cover, 0); grid.Children.Add(_cover);
-        _bars = new SpectrumView(spectrum) { Width = 52, Height = 24, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(_bars, 3); grid.Children.Add(_bars);
-        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
-        _title = Palette.TextLine("Spotifast", 12); _title.FontWeight = FontWeights.SemiBold;
-        _artist = Palette.TextLine("In attesa della sorgente", 10, Palette.Muted);
-        info.Children.Add(_title); info.Children.Add(_artist);
-        Grid.SetColumn(info, 1); grid.Children.Add(info);
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _previous = ControlButton(PrevIcon, "Brano precedente", MediaAction.Previous, out _);
-        _toggle = ControlButton(PlayIcon, "Riproduci / Pausa", MediaAction.Toggle, out _toggleIcon);
-        _next = ControlButton(NextIcon, "Brano successivo", MediaAction.Next, out _);
-        controls.Children.Add(_previous); controls.Children.Add(_toggle); controls.Children.Add(_next);
-        Grid.SetColumn(controls, 2); grid.Children.Add(controls);
-        _surface = new Border { CornerRadius = new CornerRadius(7), Child = grid };
-        Content = _surface;
-        SourceInitialized += (_, _) => { _hwnd = new WindowInteropHelper(this).Handle; _windowConfigured = TaskbarNative.ConfigureWindow(_hwnd); };
-        _layoutTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
-        _layoutTimer.Tick += (_, _) => Tick();
-        _renderTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
-        _renderTimer.Tick += (_, _) =>
-        {
-            if (_renderAudio) _bars.Refresh(_settings.Sensitivity);
-            RefreshCover();
-        };
-        new WindowInteropHelper(this).EnsureHandle();
-        ApplySettings(settings);
-        _layoutTimer.Start();
-    }
-
-    private Button ControlButton(Geometry geometry, string tooltip, MediaAction action, out Path icon)
-    {
-        icon = new Path { Data = geometry, Fill = Palette.Text, Width = 14, Height = 14, Stretch = Stretch.Uniform };
-        var borderFactory = new FrameworkElementFactory(typeof(Border));
-        borderFactory.Name = "surface";
-        borderFactory.SetValue(Border.BackgroundProperty, Palette.Transparent);
-        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
-        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        borderFactory.AppendChild(presenter);
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = borderFactory };
-        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Border.BackgroundProperty, Palette.Surface, "surface"));
-        template.Triggers.Add(hover);
-        var disabled = new Trigger { Property = IsEnabledProperty, Value = false };
-        disabled.Setters.Add(new Setter(UIElement.OpacityProperty, .35));
-        template.Triggers.Add(disabled);
-        var button = new Button
-        {
-            Content = icon, ToolTip = tooltip, Width = 26, Height = 28, Focusable = false,
-            BorderThickness = new Thickness(0), Template = template, IsEnabled = false,
-            Padding = new Thickness(0), Background = Palette.Transparent
-        };
-        System.Windows.Automation.AutomationProperties.SetName(button, tooltip);
-        button.Click += (_, _) => _media.Command(action);
-        return button;
+        _settings = settings; _media = media; _audio = audio; _spectrum = spectrum;
+        _window = new Overlay(this);
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+        _timer.Tick += (_, _) => Tick();
+        Tick(); _timer.Start();
     }
 
     public void ApplySettings(Settings settings)
     {
-        _settings = settings;
-        _taskbarLayout.SetEnabled(settings.AutoPosition);
-        var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(settings.SurfaceOpacity * 255), 27, 27, 31));
-        brush.Freeze(); _surface.Background = brush;
-        _bars.Visibility = settings.Visualizer ? Visibility.Visible : Visibility.Collapsed;
-        _lastState = null;
-        _lastPlacement = null;
+        bool reanchor = settings.AutoPosition && !_settings.AutoPosition;
+        _settings = settings; _dirty = true; _nextPlacement = 0;
+        if (reanchor) RequestAnchor();
         Tick();
+    }
+
+    public void Reanchor()
+    {
+        if (!_settings.AutoPosition) return;
+        RequestAnchor();
+        _nextPlacement = 0;
+    }
+
+    private void RequestAnchor()
+    {
+        _scanSettled = false;
+        _scanDeadline = Environment.TickCount64 + 2200;
+        _layout.Request();
+    }
+
+    private void UpdatePlacement(long now, MediaState state)
+    {
+        if (!TaskbarNative.TryFrame(out var bar, out var rect, out var scale))
+        {
+            SetHidden("Taskbar non disponibile o nascosta", now);
+            return;
+        }
+        if (bar != _bar || !_barRect.Equals(rect))
+        {
+            _bar = bar; _barRect = rect; _centralLeft = null;
+            if (_settings.AutoPosition) RequestAnchor();
+            _dirty = true;
+        }
+        if (_settings.AutoPosition && !_scanSettled)
+        {
+            if (!_layout.Pending || now >= _scanDeadline)
+            {
+                var snapshot = _layout.Latest;
+                if (!_layout.Pending && snapshot != null && snapshot.Handle == bar && snapshot.Bounds.Equals(rect))
+                    _centralLeft = CenterAnchor.FindLeft(rect.Left, rect.Right, rect.Height, snapshot.Occupied) ?? _centralLeft;
+                _scanSettled = true;
+            }
+            else if (_placement == null)
+            {
+                PlacementStatus = "Rilevamento gruppo centrale";
+                return;
+            }
+        }
+        _anchorStatus = _settings.AutoPosition
+            ? _centralLeft != null ? "Sinistra delle icone centrali (ancora fissa)" : "Sinistra · stima fissa; ricalibra se necessario"
+            : "Manuale · posizione fissa";
+        var p = TaskbarNative.Place(_settings, rect, scale, _centralLeft);
+        // Taskbar availability is determined by the actual shell surface, not by whether
+        // the foreground window happens to look fullscreen. Restore immediately when it returns.
+        if (_settings.HideInFullscreen && !TaskbarNative.HasVisibleSurface(bar, rect, p))
+        {
+            if (_occludedSince < 0) _occludedSince = now;
+            if (now - _occludedSince >= 650) { SetHidden("Taskbar coperta", now); return; }
+        }
+        else _occludedSince = -1;
+        if (_settings.HideWhenNoSource && !state.HasSession && state.AudioPid == 0)
+        { SetHidden("Nessuna sorgente", now); return; }
+        var previous = _placement;
+        _placement = p;
+        bool geometryChanged = previous != p;
+        if (geometryChanged) _dirty = true;
+        bool first = !_visible || !TaskbarNative.NativeVisible(_window.Handle);
+        IntPtr foreground = TaskbarNative.Foreground;
+        bool raise = first || foreground != _foreground || now - _lastRaise >= 1200;
+        _foreground = foreground;
+        _visible = true; _hiddenSince = -1;
+        if (first) _dirty = true;
+        if (raise || geometryChanged)
+        {
+            // The new content is presented before first native show, avoiding a black frame.
+            if (_dirty) Render(state, now, p);
+            if (TaskbarNative.Raise(_window.Handle, p, raise)) _lastRaise = now;
+            else { PlacementStatus = "Riattivazione non riuscita; riprovo"; return; }
+        }
+        PlacementStatus = _anchorStatus;
+    }
+
+    private void SetHidden(string reason, long now)
+    {
+        PlacementStatus = reason;
+        if (_visible || TaskbarNative.NativeVisible(_window.Handle)) TaskbarNative.Hide(_window.Handle);
+        _visible = false;
+        if (_hiddenSince < 0) _hiddenSince = now;
     }
 
     private void Tick()
     {
-        if (_disposed || _hwnd == IntPtr.Zero) return;
-        if (!_windowConfigured)
+        if (_disposed) return;
+        try
         {
-            PlacementStatus = "Impossibile impostare la modalità non attivante";
-            _windowConfigured = TaskbarNative.ConfigureWindow(_hwnd);
-            if (!_windowConfigured) return;
-        }
-        var state = _media.State;
-        if (state.SelectedSource != _settings.Source || state.SelectedRoute != _settings.Route || state.ExactId != _settings.ExactSessionId) state = MediaState.Empty;
-        if (_lastState == null || !Equals(_lastState with { Progress = state.Progress }, state))
-        {
-            string source = _settings.Source == PlayerSource.Soloist ? "Soloist" : _settings.Source.ToString();
-            _title.Text = state.HasSession && state.Title.Length > 0 ? state.Title : source;
-            _artist.Text = state.HasSession ? (state.Artist.Length > 0 ? state.Artist : "In attesa di un brano") :
-                state.AudioPid > 0 ? "Nessuna sessione media" : "In attesa della sorgente";
-            _title.ToolTip = state.HasSession ? state.Title : null;
-            _previous.IsEnabled = state.Previous; _toggle.IsEnabled = state.Toggle; _next.IsEnabled = state.Next;
-            _toggleIcon.Data = state.Playing ? PauseIcon : PlayIcon;
-        }
-        _lastState = state;
-
-        long now = Environment.TickCount64;
-        bool visible = TaskbarNative.TryPlacement(_settings, _hwnd, _taskbarLayout.Latest,
-            out var where, out string placementStatus, out var fullscreen);
-        if (fullscreen != _fullscreenCandidate)
-        {
-            _fullscreenCandidate = fullscreen; _fullscreenSince = now;
-        }
-        // Alt+Tab UI is transient. Hide only for a stable fullscreen candidate.
-        if (visible && fullscreen != IntPtr.Zero && now - _fullscreenSince >= 750)
-        {
-            visible = false; placementStatus = "Sospeso: schermo intero stabile";
-        }
-        IntPtr foreground = TaskbarNative.Foreground;
-        bool foregroundChanged = foreground != _foreground;
-        _foreground = foreground;
-        if (_settings.HideWhenNoSource && !state.HasSession && state.AudioPid == 0)
-        { visible = false; placementStatus = "Nessuna sorgente"; }
-        PlacementStatus = placementStatus;
-        // Don't poll taskbar accessibility while a game has hidden the widget.
-        _taskbarLayout.SetEnabled(_settings.AutoPosition && visible);
-        if (visible)
-        {
-            _hiddenSince = -1;
-            bool firstShow = !IsVisible;
-            if (!Equals(_lastPlacement, where))
+            long now = Environment.TickCount64;
+            var state = _media.State;
+            if (state.SelectedSource != _settings.Source || state.SelectedRoute != _settings.Route || state.ExactId != _settings.ExactSessionId)
+                state = MediaState.Empty;
+            if (_lastState == null || !Equals(_lastState with { Progress = state.Progress }, state)) _dirty = true;
+            _lastState = state;
+            if (now >= _nextPlacement)
             {
-                Width = where.WidthDip; Height = where.HeightDip;
-                _lastPlacement = where;
+                _nextPlacement = now + 250;
+                UpdatePlacement(now, state);
             }
-            if (firstShow)
+            bool audioWanted = _settings.Visualizer && (state.Playing || !state.HasSession) && state.AudioPid > 0;
+            bool grace = _hiddenSince >= 0 && now - _hiddenSince < 1200;
+            _audio.SetTarget(audioWanted && (_visible || (grace && _audio.CapturedPid == state.AudioPid)) ? state.AudioPid : 0);
+            if (!_visible || _placement is not { } p)
             {
-                // WPF shows the nonactivating window; native positioning follows immediately.
-                Show();
-                _windowConfigured = TaskbarNative.ConfigureWindow(_hwnd);
-                if (!_windowConfigured)
+                if (_timer.Interval.TotalMilliseconds != 250) _timer.Interval = TimeSpan.FromMilliseconds(250);
+                return;
+            }
+            if (_timer.Interval.TotalMilliseconds != 50) _timer.Interval = TimeSpan.FromMilliseconds(50);
+            var cover = _media.Cover;
+            var img = state.HasSession && cover.Key == state.TrackKey ? cover.Image : null;
+            if (!ReferenceEquals(img, _lastImage))
+            {
+                _cover?.Dispose(); _cover = null; _lastImage = img;
+                if (img != null) { try { _cover = ConvertImage(img); } catch { } }
+                _dirty = true;
+            }
+            if (_settings.Visualizer)
+            {
+                if (audioWanted) _spectrum.CopyTo(_read); else Array.Clear(_read);
+                for (int i = 0; i < _levels.Length; i++)
                 {
-                    Hide(); PlacementStatus = "Impossibile impostare la modalità non attivante";
-                    _audio.SetTarget(0); return;
+                    float target = (float)Math.Clamp(_read[i] * _settings.Sensitivity, 0, 1);
+                    float next = _levels[i] + (target - _levels[i]) * (target > _levels[i] ? .8f : .4f);
+                    if (next < .025f) next = 0;
+                    if (Math.Abs(next - _levels[i]) >= .01f || (next == 0 && _levels[i] != 0))
+                    { _levels[i] = next; _dirty = true; }
                 }
             }
-            bool raise = firstShow || foregroundChanged || now - _lastRaise >= 1200;
-            if (!TaskbarNative.PositionWindow(_hwnd, where, raise))
-            { PlacementStatus = "Posizionamento non riuscito; nuovo tentativo automatico"; }
-            else if (raise) _lastRaise = now;
+            double fraction = state.Progress.Available ? state.Progress.Fraction(now) : -1;
+            if (Math.Abs(fraction - _lastFraction) >= .002 || (fraction < 0 && _lastFraction >= 0)) _dirty = true;
+            if (_feedbackControl >= 0 && now >= _feedbackUntil) { _feedbackControl = -1; _dirty = true; }
+            if (_dirty) Render(state, now, p);
         }
-        if (!visible)
-        {
-            if (IsVisible) Hide();
-            if (_hiddenSince == -1) _hiddenSince = Environment.TickCount64;
-        }
-
-        bool audioWanted = _settings.Visualizer && (state.Playing || !state.HasSession) && state.AudioPid > 0;
-        bool grace = _hiddenSince >= 0 && Environment.TickCount64 - _hiddenSince < 1500;
-        // Brief grace period prevents repeatedly tearing down WASAPI on rapid Alt+Tab.
-        _audio.SetTarget(audioWanted && (visible || (grace && _audio.CapturedPid == state.AudioPid)) ? state.AudioPid : 0);
-        _renderAudio = visible && audioWanted;
-        if (!_renderAudio) _bars.Clear();
-        if (visible) RefreshCover();
-        if (visible && (audioWanted || (state.Playing && state.Progress.Available)))
-        {
-            if (!_renderTimer.IsEnabled) _renderTimer.Start();
-        }
-        else _renderTimer.Stop();
+        catch (Exception ex) { RenderStatus = $"Errore widget (0x{ex.HResult:X8}); riprovo"; _dirty = true; }
     }
 
-    private void RefreshCover()
+    private static Bitmap ConvertImage(BitmapSource source)
     {
-        var state = _lastState ?? MediaState.Empty;
-        var cover = _media.Cover;
-        _cover.Update(state.HasSession && cover.Key == state.TrackKey ? cover.Image : null,
-            state.Progress.Available, state.Progress.Fraction(Environment.TickCount64));
+        var converted = new FormatConvertedBitmap(source, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
+        var bitmap = new Bitmap(converted.PixelWidth, converted.PixelHeight, PixelFormat.Format32bppPArgb);
+        try
+        {
+            var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                int stride = bitmap.Width * 4;
+                var bytes = new byte[stride * bitmap.Height];
+                converted.CopyPixels(bytes, stride, 0);
+                for (int y = 0; y < bitmap.Height; y++)
+                    Marshal.Copy(bytes, y * stride, IntPtr.Add(data.Scan0, y * data.Stride), stride);
+            }
+            finally { bitmap.UnlockBits(data); }
+            return bitmap;
+        }
+        catch { bitmap.Dispose(); throw; }
+    }
+
+    private void Render(MediaState state, long now, TaskbarNative.Placement p)
+    {
+        if (_buffer == null || _buffer.Width != p.Width || _buffer.Height != p.Height)
+        {
+            _buffer?.Dispose(); _buffer = null; _buffer = new LayerBuffer(p.Width, p.Height);
+        }
+        var g = _buffer.Graphics;
+        g.ResetTransform(); g.ResetClip(); g.CompositingMode = CompositingMode.SourceCopy;
+        g.Clear(Color.Transparent); g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        float s = (float)p.Scale;
+        float height = p.Height, width = p.Width;
+        var white = Color.FromArgb(245, 245, 250);
+        var muted = Color.FromArgb(210, 216, 225);
+        var accent = Color.FromArgb(203, 166, 247);
+        using var ink = new SolidBrush(white);
+        using var sub = new SolidBrush(muted);
+        using var mauve = new SolidBrush(accent);
+        if (_settings.SurfaceOpacity > 0)
+        {
+            using var background = new SolidBrush(Color.FromArgb((int)Math.Round(_settings.SurfaceOpacity * 255), 27, 27, 31));
+            g.FillRectangle(background, 0, 0, width, height);
+        }
+        float diameter = Math.Min(height - 2*s, 52*s);
+        var ring = new RectangleF(2*s, (height-diameter)/2, diameter, diameter);
+        float inset = 3.2f*s;
+        var photo = RectangleF.Inflate(ring, -inset, -inset);
+        if (_cover != null)
+        {
+            using var clip = new GraphicsPath();
+            clip.AddEllipse(photo); var gs = g.Save();
+            g.SetClip(clip); g.DrawImage(_cover, photo); g.Restore(gs);
+        }
+        else
+        {
+            using var note = new Font("Segoe UI Symbol", 17*s, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("♪", note, sub, photo, center);
+        }
+        using (var neutral = new Pen(Color.FromArgb(105, 235, 230, 245), 1.4f*s))
+            g.DrawEllipse(neutral, ring);
+        _lastFraction = state.Progress.Available ? state.Progress.Fraction(now) : -1;
+        if (_lastFraction > 0)
+        {
+            using var pen = new Pen(accent, 2*s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            if (_lastFraction >= .999) g.DrawEllipse(pen, ring);
+            else g.DrawArc(pen, ring, -90, (float)(_lastFraction * 360));
+        }
+        float barsWidth = _settings.Visualizer ? 61*s : 0;
+        float buttonWidth = 29*s, buttonHeight = Math.Min(height, 34*s);
+        float controlsLeft = width - barsWidth - 3*buttonWidth - 7*s;
+        float textLeft = ring.Right + 8*s, textWidth = Math.Max(1, controlsLeft - textLeft - 5*s);
+        using var titleFont = new Font("Segoe UI", 13*s, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var artistFont = new Font("Segoe UI", 11.5f*s, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var fmt = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        string title = state.HasSession && state.Title.Length > 0 ? state.Title : _settings.Source.ToString();
+        string artist = state.HasSession ? state.Artist : "In attesa della sorgente";
+        g.DrawString(title, titleFont, ink, new RectangleF(textLeft, height/2-16*s, textWidth, 19*s), fmt);
+        g.DrawString(artist, artistFont, sub, new RectangleF(textLeft, height/2+1*s, textWidth, 17*s), fmt);
+        for (int i=0;i<3;i++)
+        {
+            var r = new RectangleF(controlsLeft + i*buttonWidth, (height-buttonHeight)/2, buttonWidth, buttonHeight);
+            _buttons[i] = r;
+            bool enabled = i == 0 ? state.Previous : i == 1 ? state.Toggle : state.Next;
+            // Alpha 1 makes the full button hit-testable without a visible backdrop.
+            using var hit = new SolidBrush(_feedbackControl == i && now < _feedbackUntil
+                ? Color.FromArgb(95, 203, 166, 247) : Color.FromArgb(1, 0, 0, 0));
+            g.FillRectangle(hit, r);
+            using var glyph = new SolidBrush(enabled ? white : Color.FromArgb(85, white));
+            float cx = r.Left+r.Width/2, cy=r.Top+r.Height/2, d=6.5f*s;
+            if (i == 1 && state.Playing)
+            {
+                g.FillRectangle(glyph, cx-4.8f*s, cy-d, 3.2f*s, 2*d);
+                g.FillRectangle(glyph, cx+1.6f*s, cy-d, 3.2f*s, 2*d);
+            }
+            else if (i == 0)
+            {
+                g.FillPolygon(glyph, new[] { new PointF(cx+d,cy-d),new PointF(cx-d+2*s,cy),new PointF(cx+d,cy+d) });
+                g.FillRectangle(glyph,cx-d-1.6f*s,cy-d,2*s,2*d);
+            }
+            else
+            {
+                g.FillPolygon(glyph,new[] { new PointF(cx-d,cy-d),new PointF(i==2?cx+d-2*s:cx+d,cy),new PointF(cx-d,cy+d) });
+                if (i==2) g.FillRectangle(glyph,cx+d-.4f*s,cy-d,2*s,2*d);
+            }
+        }
+        if (_settings.Visualizer)
+        {
+            float x0 = width-barsWidth-2*s, slot=barsWidth/Spectrum.Bands, maxH=Math.Min(26*s,height-8*s);
+            using var idle = new SolidBrush(Color.FromArgb(85, 203, 166, 247));
+            for (int i=0;i<Spectrum.Bands;i++)
+            {
+                float h = Math.Max(2*s, maxH*_levels[i]);
+                g.FillRectangle(_levels[i]>.025f?mauve:idle, x0+i*slot, (height-h)/2, Math.Max(1,slot-2*s), h);
+            }
+        }
+        if (_buffer.Present(_window.Handle,p)) { _dirty = false; RenderStatus = "Layered HWND · alpha per pixel"; }
+        else { _dirty = true; RenderStatus = $"UpdateLayeredWindow: errore {Marshal.GetLastPInvokeError()}"; }
+    }
+
+    private void Click(int x, int y)
+    {
+        var state = _lastState;
+        if (!_visible || state == null) return;
+        for(int i=0;i<_buttons.Length;i++)
+        {
+            if (!_buttons[i].Contains(x,y)) continue;
+            bool enabled=i==0?state.Previous:i==1?state.Toggle:state.Next;
+            if (!enabled) return;
+            _feedbackControl=i; _feedbackUntil=Environment.TickCount64+180; _dirty=true;
+            _media.Command(i==0?MediaAction.Previous:i==1?MediaAction.Toggle:MediaAction.Next);
+            Tick(); return;
+        }
     }
 
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true; _layoutTimer.Stop(); _renderTimer.Stop(); _taskbarLayout.Dispose(); _audio.SetTarget(0);
-        Close();
+        _disposed=true; _timer.Stop(); _layout.Dispose(); _audio.SetTarget(0);
+        _window.Dispose(); _buffer?.Dispose(); _cover?.Dispose();
     }
 }

@@ -7,14 +7,15 @@ namespace MauveBar;
 internal sealed record Settings
 {
     public Settings() { }
+    public int SchemaVersion { get; init; } = 0;
     public PlayerSource Source { get; init; } = PlayerSource.Spotifast;
     public AudioRoute Route { get; init; } = AudioRoute.Auto;
     public string ExactSessionId { get; init; } = "";
-    public BarAnchor Anchor { get; init; } = BarAnchor.Right;
-    public int Offset { get; init; } = 260;
-    public int Width { get; init; } = 360;
+    public BarAnchor Anchor { get; init; } = BarAnchor.Left;
+    public int Offset { get; init; } = 150;
+    public int Width { get; init; } = 410;
     public bool AutoPosition { get; init; } = true;
-    public double SurfaceOpacity { get; init; } = .35;
+    public double SurfaceOpacity { get; init; } = 0;
     public bool Visualizer { get; init; } = true;
     public bool HideWhenNoSource { get; init; } = false;
     public bool HideInFullscreen { get; init; } = true;
@@ -26,13 +27,14 @@ internal sealed record Settings
 
     public Settings Normalize() => this with
     {
+        SchemaVersion = 3,
         Source = Enum.IsDefined(Source) ? Source : PlayerSource.Spotifast,
         Route = Enum.IsDefined(Route) ? Route : AudioRoute.Auto,
         ExactSessionId = (ExactSessionId ?? "").Trim()[..Math.Min((ExactSessionId ?? "").Trim().Length, 512)],
-        Anchor = Enum.IsDefined(Anchor) ? Anchor : BarAnchor.Right,
+        Anchor = Enum.IsDefined(Anchor) ? Anchor : BarAnchor.Left,
         Offset = Math.Clamp(Offset, 0, 3000),
         Width = Math.Clamp(Width, 240, 560),
-        SurfaceOpacity = double.IsFinite(SurfaceOpacity) ? Math.Clamp(SurfaceOpacity, 0, 1) : .35,
+        SurfaceOpacity = double.IsFinite(SurfaceOpacity) ? Math.Clamp(SurfaceOpacity, 0, 1) : 0,
         Sensitivity = double.IsFinite(Sensitivity) ? Math.Clamp(Sensitivity, 0.5, 2.0) : 1.0
     };
 
@@ -40,10 +42,16 @@ internal sealed record Settings
     {
         try
         {
-            if (!File.Exists(FilePath)) return new();
-            return (JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new()).Normalize();
+            if (!File.Exists(FilePath)) return new Settings().Normalize();
+            var old = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
+            // The previous positioning and opacity settings were the source of the reported issues.
+            // Keep the music source and audio preferences, but migrate the visual defaults once.
+            if (old.SchemaVersion < 3)
+                old = old with { Anchor = BarAnchor.Left, Offset = 150, Width = 410, AutoPosition = true,
+                    SurfaceOpacity = 0, HideInFullscreen = true };
+            return old.Normalize();
         }
-        catch { return new(); }
+        catch { return new Settings().Normalize(); }
     }
 
     public void Save()

@@ -28,129 +28,222 @@ internal sealed class MediaService : IDisposable
 {
     private volatile Settings _settings;
     private volatile MediaState _state = MediaState.Empty;
-    private sealed record CommandTarget(Session Session, PlayerSource Source, string ExactId);
+    private sealed record CommandTarget(Session Session, string Id, PlayerSource Source, AudioRoute Route, string ExactId);
+    private sealed record TrackData(CommandTarget Target, string Title, string Artist, string Key);
     private volatile CommandTarget? _target;
+    private volatile TrackData? _track;
     private volatile string _commandStatus = "Nessun comando";
+    private volatile string _metadataStatus = "In attesa";
     private readonly CancellationTokenSource _stop = new();
-    private readonly SemaphoreSlim _wake = new(0, 1);
-    private int _commandBusy;
-    private readonly Task _loop;
+    private readonly SemaphoreSlim _wake = new(0, 1), _metaWake = new(0, 1);
+    private int _commandBusy, _sessionDirty = 1;
+    private readonly Task _loop, _metadataLoop;
     private readonly CoverService _cover = new();
     public CoverService.Result Cover => _cover.State;
-    public MediaState State => _state;
+    public MediaState State
+    {
+        get
+        {
+            var state = _state; var target = _target; var track = _track;
+            if (target == null || track == null || !ReferenceEquals(track.Target, target)
+                || state.SessionId != target.Id || state.SelectedSource != target.Source
+                || state.SelectedRoute != target.Route || state.ExactId != target.ExactId) return state;
+            return state with { Title = track.Title, Artist = track.Artist, TrackKey = track.Key };
+        }
+    }
     public string CommandStatus => _commandStatus;
+    public string MetadataStatus => _metadataStatus;
 
     public MediaService(Settings settings)
     {
         _settings = settings;
         _loop = Task.Run(RunAsync);
+        _metadataLoop = Task.Run(ReadMetadataAsync);
     }
 
     public void SetSettings(Settings settings)
     {
-        Settings previous = _settings;
-        _settings = settings;
+        var previous = _settings; _settings = settings;
         if (previous.Source != settings.Source || previous.Route != settings.Route || previous.ExactSessionId != settings.ExactSessionId)
-        { _target = null; _state = MediaState.Empty; _cover.SetTrack("", null); }
-        Wake();
+        {
+            _target = null; _track = null; _state = MediaState.Empty; _cover.SetTrack("", null);
+            Interlocked.Exchange(ref _sessionDirty, 1);
+        }
+        Wake(_wake);
     }
 
-    private void Wake()
+    private static void Wake(SemaphoreSlim semaphore)
     {
-        try { _wake.Release(); }
-        catch (SemaphoreFullException) { }
+        try { semaphore.Release(); } catch (SemaphoreFullException) { }
+    }
+    private void SessionsChanged(Manager sender, SessionsChangedEventArgs args)
+    { Interlocked.Exchange(ref _sessionDirty, 1); Wake(_wake); }
+    private void MediaChanged(Session sender, MediaPropertiesChangedEventArgs args)
+    { Wake(_metaWake); }
+    private void PlaybackChanged(Session sender, PlaybackInfoChangedEventArgs args)
+    { Wake(_wake); }
+    private void TimelineChanged(Session sender, TimelinePropertiesChangedEventArgs args)
+    { Wake(_wake); }
+
+    private void Subscribe(Session session)
+    {
+        session.MediaPropertiesChanged += MediaChanged;
+        session.PlaybackInfoChanged += PlaybackChanged;
+        session.TimelinePropertiesChanged += TimelineChanged;
+    }
+    private void Unsubscribe(Session? session)
+    {
+        if (session == null) return;
+        try { session.MediaPropertiesChanged -= MediaChanged; } catch { }
+        try { session.PlaybackInfoChanged -= PlaybackChanged; } catch { }
+        try { session.TimelinePropertiesChanged -= TimelineChanged; } catch { }
     }
 
     private async Task RunAsync()
     {
         Manager? manager = null;
+        Session? subscribed = null;
         var token = _stop.Token;
         int previousPid = 0;
-        long lastProcessScan = -10000;
+        long lastProcessScan = -10000, lastSelection = -10000, lastMetaFallback = -10000;
         PlayerSource previousSource = _settings.Source;
         AudioRoute previousRoute = _settings.Route;
-        while (!token.IsCancellationRequested)
+        string ids = "";
+        try
         {
-            Settings settings = _settings;
-            try
+            while (!token.IsCancellationRequested)
             {
-                long now = Environment.TickCount64;
-                if (previousSource != settings.Source || previousRoute != settings.Route || now - lastProcessScan >= 2500)
+                var settings = _settings;
+                try
                 {
-                    previousPid = SourceRules.SelectAudioPid(ProcessSnapshot.Read(), settings.Source, settings.Route);
-                    previousSource = settings.Source; previousRoute = settings.Route; lastProcessScan = now;
-                }
-
-                manager ??= await Manager.RequestAsync();
-                if (token.IsCancellationRequested) break;
-
-                var sessions = manager.GetSessions();
-                List<(Session Session, string Id, bool Playing)> candidates = new();
-                List<string> observed = new();
-                foreach (var session in sessions)
-                {
-                    try
+                    long now = Environment.TickCount64;
+                    if (previousSource != settings.Source || previousRoute != settings.Route || now - lastProcessScan >= 2500)
                     {
-                        string id = session.SourceAppUserModelId ?? "";
-                        if (id.Length > 0 && observed.Count < 20) observed.Add(id);
-                        if (!SourceRules.Matches(id, settings.Source, settings.ExactSessionId)) continue;
-                        candidates.Add((session, id, session.GetPlaybackInfo()?.PlaybackStatus == Playback.Playing));
+                        previousPid = SourceRules.SelectAudioPid(ProcessSnapshot.Read(), settings.Source, settings.Route);
+                        previousSource = settings.Source; previousRoute = settings.Route; lastProcessScan = now;
                     }
-                    catch (Exception) { /* Session disappeared during enumeration. */ }
-                }
-                var choice = candidates.OrderByDescending(c => c.Playing)
-                    .ThenByDescending(c => c.Id == _state.SessionId).FirstOrDefault();
 
+                    if (manager == null)
+                    {
+                        manager = await Manager.RequestAsync();
+                        if (token.IsCancellationRequested) break;
+                        manager.SessionsChanged += SessionsChanged;
+                        Interlocked.Exchange(ref _sessionDirty, 1);
+                    }
+                    bool changed = Interlocked.Exchange(ref _sessionDirty, 0) != 0;
+                    var selected = _target;
+                    if (changed || now - lastSelection >= 2500)
+                    {
+                        lastSelection = now;
+                        var sessions = manager.GetSessions();
+                        var candidates = new List<(Session Session, string Id, bool Playing)>();
+                        var observed = new List<string>();
+                        foreach (var session in sessions)
+                        {
+                            try
+                            {
+                                string id = session.SourceAppUserModelId ?? "";
+                                if (id.Length > 0 && observed.Count < 20) observed.Add(id);
+                                if (SourceRules.Matches(id, settings.Source, settings.ExactSessionId))
+                                    candidates.Add((session, id, session.GetPlaybackInfo()?.PlaybackStatus == Playback.Playing));
+                            }
+                            catch { }
+                        }
+                        ids = string.Join("\n", observed.Distinct(StringComparer.OrdinalIgnoreCase));
+                        var choice = candidates.OrderByDescending(c => c.Playing).ThenByDescending(c => c.Id == selected?.Id).FirstOrDefault();
+                        // Keep the subscribed session while its ID is still selected; a session-list
+                        // change checks the WinRT instance too, permitting a restarted player to replace it.
+                        if (choice.Session == null || selected == null || choice.Id != selected.Id
+                            || selected.Source != settings.Source || selected.Route != settings.Route
+                            || selected.ExactId != settings.ExactSessionId || (changed && !Equals(choice.Session, selected.Session)))
+                        {
+                            Unsubscribe(subscribed); subscribed = null; selected = null;
+                            _track = null; _cover.SetTrack("", null);
+                            if (choice.Session != null && ReferenceEquals(settings, _settings))
+                            {
+                                selected = new(choice.Session, choice.Id, settings.Source, settings.Route, settings.ExactSessionId);
+                                subscribed = choice.Session; Subscribe(subscribed);
+                            }
+                            _target = selected;
+                            lastMetaFallback = now;
+                            Wake(_metaWake);
+                        }
+                    }
 
-                string ids = string.Join("\n", observed.Distinct(StringComparer.OrdinalIgnoreCase));
-                MediaState next;
-                CommandTarget? target = null;
-                Windows.Storage.Streams.IRandomAccessStreamReference? thumbnail = null;
-                if (choice.Session == null)
-                {
-                    next = new("", "", "", false, false, false, false, previousPid, ids,
-                        "Nessuna sessione musicale compatibile");
+                    if (selected != null && now - lastMetaFallback >= (_state.Playing ? 1000 : 1800))
+                    {
+                        lastMetaFallback = now; Wake(_metaWake);
+                    }
+                    MediaState next;
+                    if (selected == null)
+                        next = new("", "", "", false, false, false, false, previousPid, ids, "Nessuna sessione musicale compatibile");
+                    else
+                    {
+                        var info = selected.Session.GetPlaybackInfo(); var controls = info?.Controls;
+                        bool playing = info?.PlaybackStatus == Playback.Playing;
+                        next = new(selected.Id, "", "", playing, controls?.IsPreviousEnabled ?? false,
+                            (controls?.IsPlayEnabled ?? false) || (controls?.IsPauseEnabled ?? false) || (controls?.IsPlayPauseToggleEnabled ?? false),
+                            controls?.IsNextEnabled ?? false, previousPid, ids, "Sessione musicale attiva")
+                            { Progress = ReadProgress(selected.Session, playing) };
+                    }
+                    if (ReferenceEquals(settings, _settings) && !token.IsCancellationRequested)
+                        _state = next with { SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
                 }
-                else
+                catch (Exception ex) when (!token.IsCancellationRequested)
                 {
-                    var info = choice.Session.GetPlaybackInfo();
-                    var controls = info?.Controls;
-                    // Exactly one outstanding metadata request. No synchronous wait on the UI thread;
-                    // an unresponsive provider cannot accumulate more requests.
-                    var props = await choice.Session.TryGetMediaPropertiesAsync();
-                    string title = props?.Title ?? "";
-                    string artist = props?.Artist ?? "";
-                    bool playing = info?.PlaybackStatus == Playback.Playing;
-                    next = new(choice.Id, title, artist, playing,
-                        controls?.IsPreviousEnabled ?? false,
-                        (controls?.IsPlayEnabled ?? false) || (controls?.IsPauseEnabled ?? false) || (controls?.IsPlayPauseToggleEnabled ?? false),
-                        controls?.IsNextEnabled ?? false, previousPid, ids, "Sessione musicale attiva");
-                    string key = string.Join("\u001f", choice.Id, title, artist, props?.AlbumTitle ?? "");
-                    try { thumbnail = props?.Thumbnail; } catch { }
-                    next = next with { TrackKey = key, Progress = ReadProgress(choice.Session, playing) };
-                    target = new(choice.Session, settings.Source, settings.ExactSessionId);
+                    Unsubscribe(subscribed); subscribed = null;
+                    if (manager != null) { try { manager.SessionsChanged -= SessionsChanged; } catch { } }
+                    manager = null; _target = null; _track = null; _cover.SetTrack("", null);
+                    if (ReferenceEquals(settings, _settings))
+                        _state = MediaState.Empty with { Status = $"Sessione non disponibile (0x{ex.HResult:X8})", AudioPid = previousPid,
+                            SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
                 }
-
-                if (ReferenceEquals(settings, _settings) && !token.IsCancellationRequested)
-                {
-                    _cover.SetTrack(next.TrackKey, thumbnail);
-                    _target = target; _state = next with { SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
-                }
+                // Provider events wake immediately. A bounded fallback covers providers that omit events.
+                await _wake.WaitAsync(TimeSpan.FromMilliseconds(700), token);
+                // Coalesce bursts of provider events without creating a queue.
+                await Task.Delay(45, token);
             }
-            catch (Exception ex) when (!token.IsCancellationRequested)
-            {
-                manager = null;
-                _target = null;
-                if (ReferenceEquals(settings, _settings))
-                {
-                    _cover.SetTrack("", null);
-                    _state = MediaState.Empty with { Status = $"Sessione non disponibile (0x{ex.HResult:X8})", AudioPid = previousPid, SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
-                }
-            }
-            try { await _wake.WaitAsync(TimeSpan.FromMilliseconds(1500), token); }
-            catch (OperationCanceledException) { break; }
         }
-        _target = null;
+        catch (OperationCanceledException) { }
+        finally
+        {
+            Unsubscribe(subscribed);
+            if (manager != null) { try { manager.SessionsChanged -= SessionsChanged; } catch { } }
+            _target = null;
+        }
+    }
+
+    private async Task ReadMetadataAsync()
+    {
+        var token = _stop.Token;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await _metaWake.WaitAsync(token);
+                var target = _target;
+                if (target == null) { _metadataStatus = "Nessuna sessione"; continue; }
+                try
+                {
+                    _metadataStatus = "Lettura metadati";
+                    // Only one async metadata request may be outstanding. It cannot block
+                    // transport state or user commands, which use independent workers.
+                    var props = await target.Session.TryGetMediaPropertiesAsync();
+                    if (!ReferenceEquals(target, _target) || token.IsCancellationRequested) continue;
+                    if (props == null) { _metadataStatus = "Metadati non forniti"; continue; }
+                    string title = props.Title ?? "", artist = props.Artist ?? "";
+                    string key = string.Join("\u001f", target.Id, title, artist, props.AlbumTitle ?? "");
+                    Windows.Storage.Streams.IRandomAccessStreamReference? thumb = null;
+                    try { thumb = props.Thumbnail; } catch { }
+                    if (!ReferenceEquals(target, _target) || token.IsCancellationRequested) continue;
+                    _track = new(target, title, artist, key);
+                    _cover.SetTrack(key, thumb);
+                    _metadataStatus = "Metadati aggiornati";
+                }
+                catch (Exception ex) { if (ReferenceEquals(target, _target)) _metadataStatus = $"Metadati non disponibili (0x{ex.HResult:X8})"; }
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     private static TrackProgress ReadProgress(Session session, bool playing)
@@ -164,8 +257,7 @@ internal sealed class MediaService : IDisposable
             if (playing && timeline.LastUpdatedTime != default)
             {
                 double age = (DateTimeOffset.UtcNow - timeline.LastUpdatedTime).TotalSeconds;
-                if (double.IsFinite(age) && age >= 0 && age <= duration)
-                    position += age;
+                if (double.IsFinite(age) && age >= 0 && age <= duration) position += age;
             }
             return new(duration, Math.Clamp(position, 0, duration), Environment.TickCount64, playing);
         }
@@ -174,15 +266,16 @@ internal sealed class MediaService : IDisposable
 
     public void Command(MediaAction action)
     {
-        var target = _target;
-        if (target == null || target.Source != _settings.Source || target.ExactId != _settings.ExactSessionId || _stop.IsCancellationRequested) return;
+        var target = _target; var settings = _settings;
+        if (target == null || target.Source != settings.Source || target.Route != settings.Route || target.ExactId != settings.ExactSessionId
+            || _stop.IsCancellationRequested) return;
         if (Interlocked.CompareExchange(ref _commandBusy, 1, 0) != 0) return;
-
         _ = Task.Run(async () =>
         {
+            long start = Environment.TickCount64;
             try
             {
-                if (_stop.IsCancellationRequested || target.Source != _settings.Source || target.ExactId != _settings.ExactSessionId || _target == null) return;
+                if (_stop.IsCancellationRequested || !ReferenceEquals(target, _target)) return;
                 _commandStatus = "Comando in corso";
                 bool accepted = action switch
                 {
@@ -191,26 +284,27 @@ internal sealed class MediaService : IDisposable
                     MediaAction.Next => await target.Session.TrySkipNextAsync(),
                     _ => false
                 };
-                _commandStatus = accepted ? "Comando accettato" : "Comando non accettato dalla sorgente";
+                _commandStatus = (accepted ? "Comando accettato" : "Comando non accettato") + $" · {Environment.TickCount64-start} ms";
             }
             catch (Exception ex) { _commandStatus = $"Comando non riuscito (0x{ex.HResult:X8})"; }
-            finally { Interlocked.Exchange(ref _commandBusy, 0); Wake(); }
+            finally
+            {
+                Interlocked.Exchange(ref _commandBusy, 0);
+                Wake(_wake); Wake(_metaWake);
+            }
         });
     }
 
     private static async Task<bool> ToggleAsync(Session session)
     {
         var info = session.GetPlaybackInfo();
-        if (info?.Controls?.IsPlayPauseToggleEnabled == true)
-            return await session.TryTogglePlayPauseAsync();
-        if (info?.PlaybackStatus == Playback.Playing)
-            return await session.TryPauseAsync();
+        if (info?.Controls?.IsPlayPauseToggleEnabled == true) return await session.TryTogglePlayPauseAsync();
+        if (info?.PlaybackStatus == Playback.Playing) return await session.TryPauseAsync();
         return await session.TryPlayAsync();
     }
 
     public void Dispose()
     {
-        // Shutdown never waits on an unresponsive external media provider.
         _stop.Cancel(); _target = null; _cover.Dispose();
     }
 }

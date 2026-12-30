@@ -12,14 +12,17 @@ internal sealed class TaskbarLayout : IDisposable
     internal sealed record Snapshot(IntPtr Handle, TaskbarNative.Rect Bounds,
         GapLayout.Span[] Occupied, long Timestamp);
     private volatile Snapshot? _snapshot;
-    private volatile bool _enabled, _stopped;
+    private volatile bool _stopped;
+    private long _requested;
+    private long _completed;
+    public bool Pending => Interlocked.Read(ref _requested) != Interlocked.Read(ref _completed);
+    public string Status => Pending ? "Rilevamento in corso" : _snapshot == null ? "Rilevamento non disponibile" : "Rilevamento completato";
     private readonly AutoResetEvent _wake = new(false);
     public Snapshot? Latest => _snapshot;
-    public void SetEnabled(bool enabled)
+    public void Request()
     {
-        if (_enabled == enabled) return;
-        _enabled = enabled;
-        if (!enabled) _snapshot = null;
+        if (_stopped) return;
+        Interlocked.Increment(ref _requested);
         _wake.Set();
     }
 
@@ -36,7 +39,10 @@ internal sealed class TaskbarLayout : IDisposable
         {
             while (!_stopped)
             {
-                if (_enabled)
+                _wake.WaitOne();
+                if (_stopped) break;
+                long request = Interlocked.Read(ref _requested);
+                if (request != Interlocked.Read(ref _completed))
                 {
                     try
                     {
@@ -72,14 +78,14 @@ internal sealed class TaskbarLayout : IDisposable
                                     if (right > left) occupied.Add(new((int)Math.Floor(left), (int)Math.Ceiling(right)));
                                 }
                             }
-                            if (_enabled && !_stopped)
+                            if (!_stopped)
                                 _snapshot = occupied.Count > 0 ? new(handle, bar, occupied.ToArray(), Environment.TickCount64) : null;
                         }
                         else _snapshot = null;
                     }
                     catch { _snapshot = null; }
+                    finally { Interlocked.Exchange(ref _completed, request); }
                 }
-                _wake.WaitOne(3000);
             }
         }
         finally { _wake.Dispose(); }

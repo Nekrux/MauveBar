@@ -66,4 +66,13 @@ Check(Math.Abs(new TrackProgress(200, 30, 1000, true).Fraction(11000) - .2) < 1e
 Check(Math.Abs(new TrackProgress(200, 30, 1000, false).Fraction(11000) - .15) < 1e-9, "Paused does not advance");
 Check(new TrackProgress(100, 99, 1000, true).Fraction(3000) == 1, "Progress capped at end");
 Check(new TrackProgress(200, -2, 1000, false).Fraction(1000) == 0, "Negative progress clamped");
+var centered = new GapLayout.Span[] { new(0, 130), new(606, 646), new(650, 694), new(696, 734), new(740, 778), new(780, 822),
+    new(825, 865), new(870, 908), new(910, 950), new(954, 994), new(998, 1038), new(1042, 1082), new(1086, 1126),
+    new(1130, 1170), new(1174, 1214), new(1218, 1258), new(1262, 1302), new(1306, 1346), new(1350, 1390), new(1394, 1435), new(1680, 1810), new(1820, 2048) };
+Check(CenterAnchor.FindLeft(0, 2048, 48, centered) == 606, "Detect central group and ignore tray and far-left items");
+Check(CenterAnchor.Position(0, 2048, 606, 410, 6) == 190, "Dock immediately left of central apps");
+Check(CenterAnchor.FindLeft(0, 2048, 48, new[] { new GapLayout.Span(1680, 2048) }) == null, "Reject tray-only scan");
+Check(CenterAnchor.FindLeft(0, 2048, 48, new[] { new GapLayout.Span(0, 2048) }) == null, "Reject full-width panel");
+Check(CenterAnchor.Position(0, 1920, 180, 410, 6) == 6, "Clamp to left edge, never choose right-side gap");
+Check(CenterAnchor.Position(-1920, 0, -1300, 410, 6) == -1716, "Negative display origin");
 Console.WriteLine($"{passed} checks passed.");

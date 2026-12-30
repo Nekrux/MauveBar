@@ -18,6 +18,7 @@ internal sealed class Program : Application
     private Widget? _widget;
     private SettingsWindow? _settingsWindow;
     private Forms.NotifyIcon? _tray;
+    private System.Drawing.Icon? _appIcon;
     private Forms.ContextMenuStrip? _menu;
     private bool _shuttingDown;
 
@@ -42,10 +43,21 @@ internal sealed class Program : Application
 
         _menu = new Forms.ContextMenuStrip();
         _menu.Items.Add("Impostazioni", null, (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings)));
+        _menu.Items.Add("Ricalibra posizione", null, (_, _) => Dispatcher.BeginInvoke(new Action(() => _widget?.Reanchor())));
         _menu.Items.Add("Esci", null, (_, _) => Dispatcher.BeginInvoke(new Action(ShutdownSafely)));
+        try
+        {
+            using var stream = typeof(Program).Assembly.GetManifestResourceStream("MauveBar.AppIcon");
+            if (stream != null)
+            {
+                using var icon = new System.Drawing.Icon(stream);
+                _appIcon = (System.Drawing.Icon)icon.Clone();
+            }
+        }
+        catch { }
         _tray = new Forms.NotifyIcon
         {
-            Icon = System.Drawing.SystemIcons.Application,
+            Icon = _appIcon ?? System.Drawing.SystemIcons.Application,
             Text = "MauveBar · widget musicale", ContextMenuStrip = _menu, Visible = true
         };
         _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings));
@@ -58,6 +70,15 @@ internal sealed class Program : Application
         if (_shuttingDown) return;
         if (_settingsWindow != null) { _settingsWindow.Activate(); return; }
         _settingsWindow = new SettingsWindow(_settings, Apply, Diagnostic);
+        if (_appIcon != null)
+        {
+            try
+            {
+                _settingsWindow.Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
+                    _appIcon.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+            }
+            catch { }
+        }
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.Show();
         _settingsWindow.Activate();
@@ -80,10 +101,11 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.2.0 · Windows {Environment.OSVersion.Version}
+MauveBar 0.3.0 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}
+Metadati: {_media?.MetadataStatus}
 Copertina: {_media?.Cover.Status}
 Timeline: {(state.Progress.Available ? $"{state.Progress.Fraction(Environment.TickCount64):P0} / {state.Progress.Duration:F0}s" : "Non fornita dalla sorgente")}
 Comando: {_media?.CommandStatus}
@@ -91,6 +113,7 @@ PID richiesto: {state.AudioPid}
 PID acquisito: {_audio?.CapturedPid}
 Audio: {_audio?.Status}
 Taskbar: {_widget?.PlacementStatus}
+Rendering: {_widget?.RenderStatus}
 RAM residente: {memory:F1} MiB | privata: {privateMemory:F1} MiB
 Handle: {self.HandleCount}
 ID delle sessioni Windows (nessun titolo/brano):
@@ -114,6 +137,7 @@ ID delle sessioni Windows (nessun titolo/brano):
         _shuttingDown = true;
         try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
         try { _menu?.Dispose(); } catch { }
+        try { _appIcon?.Dispose(); } catch { }
         try { _settingsWindow?.Close(); } catch { }
         try { _widget?.Dispose(); } catch { }
         try { _audio?.Dispose(); } catch { }
@@ -159,8 +183,8 @@ internal sealed class SettingsWindow : Window
         };
         _route.IsEnabled = _source.SelectedIndex == (int)PlayerSource.Spotifast;
         Section(root, "Taskbar");
-        _autoPosition = Check(root, "Rileva automaticamente gli spazi liberi", settings.AutoPosition);
-        _anchor = Combo(root, "Lato preferito", new[] { "Da destra", "Da sinistra" }, (int)settings.Anchor);
+        _autoPosition = Check(root, "Fissa il widget a sinistra delle icone centrali", settings.AutoPosition);
+        _anchor = Combo(root, "Lato (solo posizione manuale)", new[] { "Da destra", "Da sinistra" }, (int)settings.Anchor);
         var dimensions = new Grid { Margin = new Thickness(0, 4, 0, 0) };
         dimensions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         dimensions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -178,7 +202,7 @@ internal sealed class SettingsWindow : Window
         root.Children.Add(_opacity);
         _spectrum = Check(root, "Visualizzatore audio", settings.Visualizer);
         _hideIdle = Check(root, "Nascondi se nessuna sorgente è disponibile", settings.HideWhenNoSource);
-        _hideFullscreen = Check(root, "Sospendi il widget a schermo intero", settings.HideInFullscreen);
+        _hideFullscreen = Check(root, "Nascondi quando la taskbar è effettivamente coperta", settings.HideInFullscreen);
         _gainLabel = Palette.TextLine($"Sensibilità delle barre: {settings.Sensitivity:F1}×", 12, Palette.Muted);
         _gainLabel.Margin = new Thickness(0, 8, 0, 0); root.Children.Add(_gainLabel);
         _sensitivity = new Slider { Minimum = .5, Maximum = 2, Value = settings.Sensitivity, TickFrequency = .1, IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
