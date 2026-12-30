@@ -12,7 +12,9 @@ internal sealed record Settings
     public string ExactSessionId { get; init; } = "";
     public BarAnchor Anchor { get; init; } = BarAnchor.Right;
     public int Offset { get; init; } = 260;
-    public int Width { get; init; } = 330;
+    public int Width { get; init; } = 360;
+    public bool AutoPosition { get; init; } = true;
+    public double SurfaceOpacity { get; init; } = .35;
     public bool Visualizer { get; init; } = true;
     public bool HideWhenNoSource { get; init; } = false;
     public bool HideInFullscreen { get; init; } = true;
@@ -30,6 +32,7 @@ internal sealed record Settings
         Anchor = Enum.IsDefined(Anchor) ? Anchor : BarAnchor.Right,
         Offset = Math.Clamp(Offset, 0, 3000),
         Width = Math.Clamp(Width, 240, 560),
+        SurfaceOpacity = double.IsFinite(SurfaceOpacity) ? Math.Clamp(SurfaceOpacity, 0, 1) : .35,
         Sensitivity = double.IsFinite(Sensitivity) ? Math.Clamp(Sensitivity, 0.5, 2.0) : 1.0
     };
 

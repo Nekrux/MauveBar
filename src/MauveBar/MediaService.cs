@@ -15,6 +15,8 @@ internal sealed record MediaState(
     string SessionId, string Title, string Artist, bool Playing, bool Previous, bool Toggle, bool Next,
     int AudioPid, string ObservedIds, string Status)
 {
+    public string TrackKey { get; init; } = "";
+    public TrackProgress Progress { get; init; }
     public bool HasSession => SessionId.Length > 0;
     public PlayerSource? SelectedSource { get; init; }
     public AudioRoute? SelectedRoute { get; init; }
@@ -33,6 +35,8 @@ internal sealed class MediaService : IDisposable
     private readonly SemaphoreSlim _wake = new(0, 1);
     private int _commandBusy;
     private readonly Task _loop;
+    private readonly CoverService _cover = new();
+    public CoverService.Result Cover => _cover.State;
     public MediaState State => _state;
     public string CommandStatus => _commandStatus;
 
@@ -47,7 +51,7 @@ internal sealed class MediaService : IDisposable
         Settings previous = _settings;
         _settings = settings;
         if (previous.Source != settings.Source || previous.Route != settings.Route || previous.ExactSessionId != settings.ExactSessionId)
-        { _target = null; _state = MediaState.Empty; }
+        { _target = null; _state = MediaState.Empty; _cover.SetTrack("", null); }
         Wake();
     }
 
@@ -101,6 +105,7 @@ internal sealed class MediaService : IDisposable
                 string ids = string.Join("\n", observed.Distinct(StringComparer.OrdinalIgnoreCase));
                 MediaState next;
                 CommandTarget? target = null;
+                Windows.Storage.Streams.IRandomAccessStreamReference? thumbnail = null;
                 if (choice.Session == null)
                 {
                     next = new("", "", "", false, false, false, false, previousPid, ids,
@@ -120,23 +125,51 @@ internal sealed class MediaService : IDisposable
                         controls?.IsPreviousEnabled ?? false,
                         (controls?.IsPlayEnabled ?? false) || (controls?.IsPauseEnabled ?? false) || (controls?.IsPlayPauseToggleEnabled ?? false),
                         controls?.IsNextEnabled ?? false, previousPid, ids, "Sessione musicale attiva");
+                    string key = string.Join("\u001f", choice.Id, title, artist, props?.AlbumTitle ?? "");
+                    try { thumbnail = props?.Thumbnail; } catch { }
+                    next = next with { TrackKey = key, Progress = ReadProgress(choice.Session, playing) };
                     target = new(choice.Session, settings.Source, settings.ExactSessionId);
                 }
 
                 if (ReferenceEquals(settings, _settings) && !token.IsCancellationRequested)
-                { _target = target; _state = next with { SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId }; }
+                {
+                    _cover.SetTrack(next.TrackKey, thumbnail);
+                    _target = target; _state = next with { SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
+                }
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
             {
                 manager = null;
                 _target = null;
                 if (ReferenceEquals(settings, _settings))
+                {
+                    _cover.SetTrack("", null);
                     _state = MediaState.Empty with { Status = $"Sessione non disponibile (0x{ex.HResult:X8})", AudioPid = previousPid, SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
+                }
             }
             try { await _wake.WaitAsync(TimeSpan.FromMilliseconds(1500), token); }
             catch (OperationCanceledException) { break; }
         }
         _target = null;
+    }
+
+    private static TrackProgress ReadProgress(Session session, bool playing)
+    {
+        try
+        {
+            var timeline = session.GetTimelineProperties();
+            double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
+            if (duration <= 0 || duration > 86400) return default;
+            double position = (timeline.Position - timeline.StartTime).TotalSeconds;
+            if (playing && timeline.LastUpdatedTime != default)
+            {
+                double age = (DateTimeOffset.UtcNow - timeline.LastUpdatedTime).TotalSeconds;
+                if (double.IsFinite(age) && age >= 0 && age <= duration)
+                    position += age;
+            }
+            return new(duration, Math.Clamp(position, 0, duration), Environment.TickCount64, playing);
+        }
+        catch { return default; }
     }
 
     public void Command(MediaAction action)
@@ -178,7 +211,7 @@ internal sealed class MediaService : IDisposable
     public void Dispose()
     {
         // Shutdown never waits on an unresponsive external media provider.
-        _stop.Cancel(); _target = null;
+        _stop.Cancel(); _target = null; _cover.Dispose();
     }
 }
 

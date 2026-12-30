@@ -80,10 +80,12 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.1.0 · Windows {Environment.OSVersion.Version}
+MauveBar 0.2.0 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}
+Copertina: {_media?.Cover.Status}
+Timeline: {(state.Progress.Available ? $"{state.Progress.Fraction(Environment.TickCount64):P0} / {state.Progress.Duration:F0}s" : "Non fornita dalla sorgente")}
 Comando: {_media?.CommandStatus}
 PID richiesto: {state.AudioPid}
 PID acquisito: {_audio?.CapturedPid}
@@ -123,8 +125,8 @@ internal sealed class SettingsWindow : Window
 {
     private readonly ComboBox _source, _route, _anchor;
     private readonly TextBox _offset, _width, _exactId;
-    private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen;
-    private readonly Slider _sensitivity;
+    private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen, _autoPosition;
+    private readonly Slider _sensitivity, _opacity;
     private readonly TextBlock _gainLabel, _feedback;
     private readonly TextBox _diagnostics;
     private readonly DispatcherTimer _timer;
@@ -157,16 +159,23 @@ internal sealed class SettingsWindow : Window
         };
         _route.IsEnabled = _source.SelectedIndex == (int)PlayerSource.Spotifast;
         Section(root, "Taskbar");
-        _anchor = Combo(root, "Posizione", new[] { "Da destra", "Da sinistra" }, (int)settings.Anchor);
+        _autoPosition = Check(root, "Rileva automaticamente gli spazi liberi", settings.AutoPosition);
+        _anchor = Combo(root, "Lato preferito", new[] { "Da destra", "Da sinistra" }, (int)settings.Anchor);
         var dimensions = new Grid { Margin = new Thickness(0, 4, 0, 0) };
         dimensions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         dimensions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var left = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
         var right = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
         dimensions.Children.Add(left); Grid.SetColumn(right, 1); dimensions.Children.Add(right);
-        _offset = Field(left, "Distanza dal bordo (px logici)", settings.Offset.ToString());
+        _offset = Field(left, "Margine manuale (px logici)", settings.Offset.ToString());
         _width = Field(right, "Larghezza (px logici)", settings.Width.ToString());
         root.Children.Add(dimensions);
+        var opacityLabel = Palette.TextLine($"Opacità sfondo: {settings.SurfaceOpacity:P0}", 12, Palette.Muted);
+        opacityLabel.Margin = new Thickness(0, 8, 0, 0);
+        root.Children.Add(opacityLabel);
+        _opacity = new Slider { Minimum = 0, Maximum = 1, Value = settings.SurfaceOpacity, TickFrequency = .05, IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
+        _opacity.ValueChanged += (_, _) => opacityLabel.Text = $"Opacità sfondo: {_opacity.Value:P0}";
+        root.Children.Add(_opacity);
         _spectrum = Check(root, "Visualizzatore audio", settings.Visualizer);
         _hideIdle = Check(root, "Nascondi se nessuna sorgente è disponibile", settings.HideWhenNoSource);
         _hideFullscreen = Check(root, "Sospendi il widget a schermo intero", settings.HideInFullscreen);
@@ -223,6 +232,7 @@ internal sealed class SettingsWindow : Window
             {
                 Source = (PlayerSource)_source.SelectedIndex, Route = (AudioRoute)_route.SelectedIndex, ExactSessionId = _exactId.Text,
                 Anchor = (BarAnchor)_anchor.SelectedIndex, Offset = offset, Width = width,
+                AutoPosition = _autoPosition.IsChecked == true, SurfaceOpacity = _opacity.Value,
                 Visualizer = _spectrum.IsChecked == true, HideWhenNoSource = _hideIdle.IsChecked == true,
                 HideInFullscreen = _hideFullscreen.IsChecked == true, Sensitivity = _sensitivity.Value
             });

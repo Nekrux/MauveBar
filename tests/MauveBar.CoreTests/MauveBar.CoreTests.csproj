@@ -8,5 +8,7 @@
   <ItemGroup>
     <Compile Include="../../src/MauveBar/SourceRules.cs" Link="SourceRules.cs" />
     <Compile Include="../../src/MauveBar/Spectrum.cs" Link="Spectrum.cs" />
+    <Compile Include="../../src/MauveBar/GapLayout.cs" Link="GapLayout.cs" />
+    <Compile Include="../../src/MauveBar/TrackProgress.cs" Link="TrackProgress.cs" />
   </ItemGroup>
 </Project>

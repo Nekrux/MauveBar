@@ -24,11 +24,21 @@ internal static class TaskbarNative
         public uint Flags;
     }
 
-    public static bool TryPlacement(Settings s, IntPtr widget, out Placement placement, out string status)
+    public static bool TryGetBar(out IntPtr taskbar, out Rect bar)
+    {
+        taskbar = FindWindow("Shell_TrayWnd", null);
+        bar = default;
+        return taskbar != IntPtr.Zero && IsWindowVisible(taskbar) && GetWindowRect(taskbar, out bar);
+    }
+
+    public static IntPtr Foreground => GetForegroundWindow();
+
+    public static bool TryPlacement(Settings s, IntPtr widget, TaskbarLayout.Snapshot? layout,
+        out Placement placement, out string status, out IntPtr fullscreen)
     {
         placement = default;
-        IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
-        if (taskbar == IntPtr.Zero || !IsWindowVisible(taskbar) || !GetWindowRect(taskbar, out Rect bar))
+        fullscreen = IntPtr.Zero;
+        if (!TryGetBar(out IntPtr taskbar, out Rect bar))
         { status = "Barra delle applicazioni non disponibile"; return false; }
         IntPtr monitor = MonitorFromWindow(taskbar, 2);
         var mi = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
@@ -44,8 +54,7 @@ internal static class TaskbarNative
         if (right - left < 200 * scale || bar.Width < bar.Height || bottom - top < 28 * scale)
         { status = "Taskbar nascosta o non orizzontale"; return false; }
 
-        if (s.HideInFullscreen && IsFullscreen(widget, taskbar, screen))
-        { status = "Sospeso: finestra a schermo intero"; return false; }
+        if (s.HideInFullscreen) fullscreen = FullscreenWindow(widget, taskbar, screen);
 
         int margin = Math.Max(0, (int)Math.Round(s.Offset * scale));
         int width = Math.Min((int)Math.Round(s.Width * scale), right - left - 12);
@@ -54,26 +63,57 @@ internal static class TaskbarNative
         { status = "Spazio insufficiente"; return false; }
         int x = s.Anchor == BarAnchor.Right ? right - margin - width : left + margin;
         x = Math.Clamp(x, left + 4, right - width - 4);
+        status = "Manuale";
+        if (s.AutoPosition)
+        {
+            bool fresh = layout != null && layout.Handle == taskbar && layout.Bounds.Equals(bar)
+                && Environment.TickCount64 - layout.Timestamp < 8000;
+            if (fresh)
+            {
+                var occupied = new System.Collections.Generic.List<GapLayout.Span>(layout!.Occupied);
+                IntPtr tray = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (tray != IntPtr.Zero && IsWindowVisible(tray) && GetWindowRect(tray, out var trayRect))
+                    occupied.Add(new(trayRect.Left, trayRect.Right));
+                int pad = Math.Max(2, (int)Math.Round(4 * scale));
+                var gap = GapLayout.Find(left + pad, right - pad, occupied, width,
+                    (int)Math.Round(240 * scale), pad, s.Anchor == BarAnchor.Right);
+                if (gap is { } slot)
+                {
+                    x = slot.Left; width = slot.Width; status = "Automatico · spazio libero rilevato";
+                }
+                else status = "Automatico · spazio insufficiente; posizione manuale";
+            }
+            else status = "Automatico · rilevamento non disponibile; posizione manuale";
+        }
         int y = top + (bottom - top - height) / 2;
         placement = new(x, y, width, height, scale);
-        status = "Widget visibile";
+        
         return true;
     }
 
-    private static bool IsFullscreen(IntPtr widget, IntPtr taskbar, Rect screen)
+    private static IntPtr FullscreenWindow(IntPtr widget, IntPtr taskbar, Rect screen)
     {
         IntPtr foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero || foreground == widget || foreground == taskbar || IsIconic(foreground))
-            return false;
-        Rect bounds;
-        if (DwmGetWindowAttribute(foreground, 9, out bounds, Marshal.SizeOf<Rect>()) != 0
-            && !GetWindowRect(foreground, out bounds)) return false;
-        const int edge = 3;
-        if (bounds.Left > screen.Left + edge || bounds.Top > screen.Top + edge ||
-            bounds.Right < screen.Right - edge || bounds.Bottom < screen.Bottom - edge) return false;
+        if (foreground == IntPtr.Zero || foreground == widget || foreground == taskbar
+            || IsIconic(foreground) || IsZoomed(foreground)) return IntPtr.Zero;
+        GetWindowThreadProcessId(foreground, out uint foregroundPid);
+        GetWindowThreadProcessId(taskbar, out uint shellPid);
+        if (foregroundPid == shellPid) return IntPtr.Zero;
+        // A regular framed/maximized window is not a fullscreen game.
+        if ((GetWindowLongPtr(foreground, -16).ToInt64() & 0x00C00000L) == 0x00C00000L)
+            return IntPtr.Zero;
         StringBuilder name = new(100);
         GetClassName(foreground, name, name.Capacity);
-        return name.ToString() is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd");
+        if (name.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+            or "MultitaskingViewFrame" or "TaskSwitcherWnd" or "XamlExplorerHostIslandWindow"
+            or "Windows.UI.Core.CoreWindow" or "ApplicationFrameWindow") return IntPtr.Zero;
+        Rect bounds;
+        if (DwmGetWindowAttribute(foreground, 9, out bounds, Marshal.SizeOf<Rect>()) != 0
+            && !GetWindowRect(foreground, out bounds)) return IntPtr.Zero;
+        const int edge = 3;
+        if (bounds.Left > screen.Left + edge || bounds.Top > screen.Top + edge ||
+            bounds.Right < screen.Right - edge || bounds.Bottom < screen.Bottom - edge) return IntPtr.Zero;
+        return foreground;
     }
 
     public static bool ConfigureWindow(IntPtr hwnd)
@@ -87,12 +127,23 @@ internal static class TaskbarNative
 
     public static bool PositionWindow(IntPtr hwnd, Placement p, bool force)
     {
-        if (!force && GetWindowRect(hwnd, out Rect existing)
-            && existing.Left == p.X && existing.Top == p.Y && existing.Width == p.Width && existing.Height == p.Height)
-            return true;
-        // HWND_TOPMOST, SWP_NOACTIVATE | SWP_NOOWNERZORDER
-        return SetWindowPos(hwnd, new IntPtr(-1), p.X, p.Y, p.Width, p.Height, 0x0010 | 0x0200);
+        bool same = GetWindowRect(hwnd, out Rect existing)
+            && existing.Left == p.X && existing.Top == p.Y && existing.Width == p.Width && existing.Height == p.Height;
+        bool shown = IsWindowVisible(hwnd);
+        bool topmost = (GetWindowLongPtr(hwnd, -20).ToInt64() & 8L) != 0;
+        if (!force && same && shown && topmost) return true;
+        // Even when the rectangle is unchanged, restore the z-order and native visibility.
+        // Never activate the widget or move the foreground window.
+        uint flags = 0x0010 | 0x0200 | 0x0040; // NOACTIVATE | NOOWNERZORDER | SHOWWINDOW
+        if (same) flags |= 0x0001 | 0x0002; // NOSIZE | NOMOVE
+        return SetWindowPos(hwnd, new IntPtr(-1), p.X, p.Y, p.Width, p.Height, flags);
     }
+
+    [DllImport("user32.dll", EntryPoint = "FindWindowExW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string? name);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 
     [DllImport("user32.dll", EntryPoint = "FindWindowW", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string className, string? windowName);

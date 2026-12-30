@@ -78,6 +78,11 @@ internal sealed class Widget : Window, IDisposable
     private readonly MediaService _media;
     private readonly ProcessAudio _audio;
     private readonly SpectrumView _bars;
+    private readonly CoverView _cover;
+    private readonly Border _surface;
+    private readonly TaskbarLayout _taskbarLayout = new();
+    private IntPtr _foreground, _fullscreenCandidate;
+    private long _fullscreenSince, _lastRaise = -10000;
     private readonly TextBlock _title, _artist;
     private readonly Button _previous, _toggle, _next;
     private readonly Path _toggleIcon;
@@ -86,7 +91,7 @@ internal sealed class Widget : Window, IDisposable
     private IntPtr _hwnd;
     private long _hiddenSince = -1;
     private MediaState? _lastState;
-    private bool _disposed, _windowConfigured;
+    private bool _disposed, _windowConfigured, _renderAudio;
     private TaskbarNative.Placement? _lastPlacement;
     public string PlacementStatus { get; private set; } = "Ricerca della taskbar...";
 
@@ -105,16 +110,20 @@ internal sealed class Widget : Window, IDisposable
         WindowStartupLocation = WindowStartupLocation.Manual;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false; ShowActivated = false; Topmost = true;
-        // Opaque surface: no acrylic, no backdrop capture, no animation.
-        Background = Palette.Base; FontFamily = new FontFamily("Segoe UI");
+        // Per-pixel alpha, no blur, no backdrop capture.
+        AllowsTransparency = true;
+        Background = Brushes.Transparent; FontFamily = new FontFamily("Segoe UI");
         UseLayoutRounding = true; SnapsToDevicePixels = true;
 
-        var grid = new Grid { Margin = new Thickness(7, 0, 5, 0) };
+        var grid = new Grid { Margin = new Thickness(4, 0, 5, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _bars = new SpectrumView(spectrum) { Width = 60, Height = 24, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(_bars, 0); grid.Children.Add(_bars);
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _cover = new CoverView { Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_cover, 0); grid.Children.Add(_cover);
+        _bars = new SpectrumView(spectrum) { Width = 52, Height = 24, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_bars, 3); grid.Children.Add(_bars);
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
         _title = Palette.TextLine("Spotifast", 12); _title.FontWeight = FontWeights.SemiBold;
         _artist = Palette.TextLine("In attesa della sorgente", 10, Palette.Muted);
@@ -126,12 +135,17 @@ internal sealed class Widget : Window, IDisposable
         _next = ControlButton(NextIcon, "Brano successivo", MediaAction.Next, out _);
         controls.Children.Add(_previous); controls.Children.Add(_toggle); controls.Children.Add(_next);
         Grid.SetColumn(controls, 2); grid.Children.Add(controls);
-        Content = grid;
+        _surface = new Border { CornerRadius = new CornerRadius(7), Child = grid };
+        Content = _surface;
         SourceInitialized += (_, _) => { _hwnd = new WindowInteropHelper(this).Handle; _windowConfigured = TaskbarNative.ConfigureWindow(_hwnd); };
         _layoutTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
         _layoutTimer.Tick += (_, _) => Tick();
         _renderTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
-        _renderTimer.Tick += (_, _) => _bars.Refresh(_settings.Sensitivity);
+        _renderTimer.Tick += (_, _) =>
+        {
+            if (_renderAudio) _bars.Refresh(_settings.Sensitivity);
+            RefreshCover();
+        };
         new WindowInteropHelper(this).EnsureHandle();
         ApplySettings(settings);
         _layoutTimer.Start();
@@ -169,6 +183,9 @@ internal sealed class Widget : Window, IDisposable
     public void ApplySettings(Settings settings)
     {
         _settings = settings;
+        _taskbarLayout.SetEnabled(settings.AutoPosition);
+        var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(settings.SurfaceOpacity * 255), 27, 27, 31));
+        brush.Freeze(); _surface.Background = brush;
         _bars.Visibility = settings.Visualizer ? Visibility.Visible : Visibility.Collapsed;
         _lastState = null;
         _lastPlacement = null;
@@ -186,7 +203,7 @@ internal sealed class Widget : Window, IDisposable
         }
         var state = _media.State;
         if (state.SelectedSource != _settings.Source || state.SelectedRoute != _settings.Route || state.ExactId != _settings.ExactSessionId) state = MediaState.Empty;
-        if (!Equals(_lastState, state))
+        if (_lastState == null || !Equals(_lastState with { Progress = state.Progress }, state))
         {
             string source = _settings.Source == PlayerSource.Soloist ? "Soloist" : _settings.Source.ToString();
             _title.Text = state.HasSession && state.Title.Length > 0 ? state.Title : source;
@@ -195,13 +212,29 @@ internal sealed class Widget : Window, IDisposable
             _title.ToolTip = state.HasSession ? state.Title : null;
             _previous.IsEnabled = state.Previous; _toggle.IsEnabled = state.Toggle; _next.IsEnabled = state.Next;
             _toggleIcon.Data = state.Playing ? PauseIcon : PlayIcon;
-            _lastState = state;
         }
+        _lastState = state;
 
-        bool visible = TaskbarNative.TryPlacement(_settings, _hwnd, out var where, out string placementStatus);
+        long now = Environment.TickCount64;
+        bool visible = TaskbarNative.TryPlacement(_settings, _hwnd, _taskbarLayout.Latest,
+            out var where, out string placementStatus, out var fullscreen);
+        if (fullscreen != _fullscreenCandidate)
+        {
+            _fullscreenCandidate = fullscreen; _fullscreenSince = now;
+        }
+        // Alt+Tab UI is transient. Hide only for a stable fullscreen candidate.
+        if (visible && fullscreen != IntPtr.Zero && now - _fullscreenSince >= 750)
+        {
+            visible = false; placementStatus = "Sospeso: schermo intero stabile";
+        }
+        IntPtr foreground = TaskbarNative.Foreground;
+        bool foregroundChanged = foreground != _foreground;
+        _foreground = foreground;
         if (_settings.HideWhenNoSource && !state.HasSession && state.AudioPid == 0)
         { visible = false; placementStatus = "Nessuna sorgente"; }
         PlacementStatus = placementStatus;
+        // Don't poll taskbar accessibility while a game has hidden the widget.
+        _taskbarLayout.SetEnabled(_settings.AutoPosition && visible);
         if (visible)
         {
             _hiddenSince = -1;
@@ -213,8 +246,8 @@ internal sealed class Widget : Window, IDisposable
             }
             if (firstShow)
             {
-                // Place while hidden first, then verify after WPF shows the nonactivating window.
-                TaskbarNative.PositionWindow(_hwnd, where, true); Show();
+                // WPF shows the nonactivating window; native positioning follows immediately.
+                Show();
                 _windowConfigured = TaskbarNative.ConfigureWindow(_hwnd);
                 if (!_windowConfigured)
                 {
@@ -222,8 +255,10 @@ internal sealed class Widget : Window, IDisposable
                     _audio.SetTarget(0); return;
                 }
             }
-            if (!TaskbarNative.PositionWindow(_hwnd, where, firstShow))
-            { PlacementStatus = "Impossibile posizionare il widget"; Hide(); visible = false; }
+            bool raise = firstShow || foregroundChanged || now - _lastRaise >= 1200;
+            if (!TaskbarNative.PositionWindow(_hwnd, where, raise))
+            { PlacementStatus = "Posizionamento non riuscito; nuovo tentativo automatico"; }
+            else if (raise) _lastRaise = now;
         }
         if (!visible)
         {
@@ -235,20 +270,28 @@ internal sealed class Widget : Window, IDisposable
         bool grace = _hiddenSince >= 0 && Environment.TickCount64 - _hiddenSince < 1500;
         // Brief grace period prevents repeatedly tearing down WASAPI on rapid Alt+Tab.
         _audio.SetTarget(audioWanted && (visible || (grace && _audio.CapturedPid == state.AudioPid)) ? state.AudioPid : 0);
-        if (visible && audioWanted)
+        _renderAudio = visible && audioWanted;
+        if (!_renderAudio) _bars.Clear();
+        if (visible) RefreshCover();
+        if (visible && (audioWanted || (state.Playing && state.Progress.Available)))
         {
             if (!_renderTimer.IsEnabled) _renderTimer.Start();
         }
-        else
-        {
-            _renderTimer.Stop(); _bars.Clear();
-        }
+        else _renderTimer.Stop();
+    }
+
+    private void RefreshCover()
+    {
+        var state = _lastState ?? MediaState.Empty;
+        var cover = _media.Cover;
+        _cover.Update(state.HasSession && cover.Key == state.TrackKey ? cover.Image : null,
+            state.Progress.Available, state.Progress.Fraction(Environment.TickCount64));
     }
 
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true; _layoutTimer.Stop(); _renderTimer.Stop(); _audio.SetTarget(0);
+        _disposed = true; _layoutTimer.Stop(); _renderTimer.Stop(); _taskbarLayout.Dispose(); _audio.SetTarget(0);
         Close();
     }
 }

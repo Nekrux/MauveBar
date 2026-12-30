@@ -1,13 +1,13 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo === MauveBar 0.1.0 - build locale Windows x64 ===
+echo === MauveBar 0.2.0 - build locale Windows x64 ===
 where dotnet >nul 2>nul
 if errorlevel 1 goto missing
 dotnet --version
 if errorlevel 1 goto missing
 echo.
-echo [1/2] Test della selezione sorgente e della FFT...
+echo [1/2] Test di sorgente, FFT, layout e progressione...
 dotnet run --project "tests\MauveBar.CoreTests\MauveBar.CoreTests.csproj" -c Release
 if errorlevel 1 goto failed
 echo.
