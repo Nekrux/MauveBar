@@ -33,6 +33,13 @@ internal sealed class Widget : IDisposable
                 m.Result = new IntPtr(1); return; // handled, don't inherit WinForms' class cursor
             }
             if (m.Msg == 0x0021) { m.Result = new IntPtr(3); return; } // MA_NOACTIVATE
+            if(m.Msg==0x020A) // WM_MOUSEWHEEL, screen pixels; opt-in, no global hook.
+            {
+                int packed=unchecked((int)m.LParam.ToInt64());
+                int delta=(short)(m.WParam.ToInt64()>>16);
+                if(_owner.Wheel((short)(packed&0xFFFF),(short)(packed>>16),delta/120))
+                {m.Result=IntPtr.Zero;return;}
+            }
             if (m.Msg == 0x0202) // WM_LBUTTONUP, local client pixels
             {
                 int packed = unchecked((int)m.LParam.ToInt64());
@@ -67,6 +74,15 @@ internal sealed class Widget : IDisposable
     public string ExtrasStatus => _popup?.Status ?? "Chiuso";
     private LayerBuffer? _buffer;
     private Bitmap? _cover;
+    private Color? _coverAccent;
+    private Color Accent=>AppearancePolicy.Accent(_settings.Accent,_coverAccent);
+    private string _titleKey="",_layoutTitle="";
+    private float _titleMeasure,_titleViewport,_titleOffset,_layoutTextWidth;
+    private long _titleStarted;
+    private int _layoutWidth;
+    private double _titleScale;
+    private bool _titleMeasured;
+
     private BitmapSource? _lastImage;
     private MediaState? _lastState;
     private long _nextPlacement, _lastOrderCheck, _foregroundChangedAt, _hiddenSince = -1, _scanDeadline, _audioResumeAfter;
@@ -106,7 +122,7 @@ internal sealed class Widget : IDisposable
     public void ApplySettings(Settings settings)
     {
         bool reanchor = settings.AutoPosition && !_settings.AutoPosition;
-        _popup?.Hide(discardReading:true); _popup?.Configure(settings); _settings = settings; Array.Clear(_detailLevels); Array.Clear(_energy); Array.Clear(_wave); _waveGain=0; _dirty = true; _nextPlacement = 0;
+        _popup?.Hide(discardReading:true); _popup?.Configure(settings); _settings = settings; _titleMeasured=false;_layoutWidth=0;_titleStarted=Environment.TickCount64; Array.Clear(_detailLevels); Array.Clear(_energy); Array.Clear(_wave); _waveGain=0; _dirty = true; _nextPlacement = 0;
         if (reanchor) RequestAnchor();
         Tick();
     }
@@ -143,6 +159,23 @@ internal sealed class Widget : IDisposable
         _layout.Request();
     }
 
+    private Settings EffectiveSettings(MediaState state)
+    {
+        if(_settings.LayoutMode==WidgetLayoutMode.Fixed)return _settings;
+        string title=state.HasSession&&state.Title.Length>0?state.Title:_settings.Source.ToString();
+        if(_layoutWidth==0||_layoutTitle!=title)
+        {
+            _layoutTitle=title;
+            using var bitmap=new Bitmap(1,1);
+            using var g=Graphics.FromImage(bitmap);
+            using var font=LayerText.Font(13.5f,_settings.SairaFont);
+            _layoutTextWidth=LayerText.Measure(g,title,font);
+            _layoutWidth=AppearancePolicy.Width(_settings.LayoutMode,_settings.Width,_layoutTextWidth,
+                _settings.VisualizerWidth,_settings.CoverSize,_settings.Visualizer);
+        }
+        return _settings with {Width=_layoutWidth};
+    }
+
     private void UpdatePlacement(long now, MediaState state, IntPtr foreground, bool changedForeground)
     {
         if (!TaskbarNative.TryFrame(out var bar, out var rect, out var scale, out var screen))
@@ -155,7 +188,7 @@ internal sealed class Widget : IDisposable
         _screen = screen;
         // Guard before layout scans, rendering, or reordering. No extra restore delay:
         // returning to a desktop window restores on the first observation.
-        var provisional = TaskbarNative.Place(_settings, rect, scale, _centralLeft);
+        var provisional = TaskbarNative.Place(EffectiveSettings(state), rect, scale, _centralLeft);
         bool fullscreen = !_shellForeground && _settings.HideInFullscreen &&
             TaskbarNative.IsFullscreenForeground(foreground, bar, _window.Handle, screen, scale);
         bool covered = !_shellForeground && !fullscreen && _settings.HideInFullscreen &&
@@ -199,7 +232,7 @@ internal sealed class Widget : IDisposable
         _anchorStatus = _settings.AutoPosition
             ? _centralLeft != null ? "Sinistra delle icone centrali (ancora fissa)" : "Sinistra · stima fissa; ricalibra se necessario"
             : "Manuale · posizione fissa";
-        var p = TaskbarNative.Place(_settings, rect, scale, _centralLeft);
+        var p = TaskbarNative.Place(EffectiveSettings(state), rect, scale, _centralLeft);
         if (_settings.HideWhenNoSource && !state.HasSession && state.AudioPid == 0)
         { SetHidden("Nessuna sorgente", now); return; }
         var previous = _placement;
@@ -313,11 +346,11 @@ internal sealed class Widget : IDisposable
             var img = state.HasSession && cover.Key == state.TrackKey ? cover.Image : null;
             if (!ReferenceEquals(img, _lastImage) || (img != null && _cover == null && now >= _coverRetryAt))
             {
-                _cover?.Dispose(); _cover = null; _lastImage = img;
+                _cover?.Dispose(); _cover = null; _coverAccent=null; _lastImage = img;
                 CoverRenderStatus = img == null ? "Nessuna immagine per il brano corrente" : "Conversione copertina";
                 if (img != null)
                 {
-                    try { _cover = ConvertImage(img); CoverRenderStatus = "Immagine pronta per il rendering"; }
+                    try { _cover = ConvertImage(img); _coverAccent=SampleAccent(_cover); CoverRenderStatus = "Immagine pronta per il rendering"; }
                     catch (Exception ex)
                     {
                         CoverRenderStatus = $"Conversione fallita (0x{ex.HResult:X8})";
@@ -377,6 +410,12 @@ internal sealed class Widget : IDisposable
             double fraction = state.Progress.Available ? state.Progress.Fraction(now) : -1;
             if (Math.Abs(fraction - _lastFraction) >= .002 || (fraction < 0 && _lastFraction >= 0)) _dirty = true;
             if (_feedbackControl >= 0 && now >= _feedbackUntil) { _feedbackControl = -1; _dirty = true; }
+            if(_titleMeasured&&Math.Abs(PlaylistTitlePolicy.Offset(_settings.TrackTitles,
+                _titleMeasure/(float)p.Scale,_titleViewport/(float)p.Scale,now-_titleStarted)*(float)p.Scale-_titleOffset)>=.5f)
+                _dirty=true;
+            bool scrolling=_titleMeasured&&PlaylistTitlePolicy.Animates(_settings.TrackTitles,_titleMeasure,_titleViewport);
+            double frameMs=scrolling?33:50;
+            if(_timer.Interval.TotalMilliseconds!=frameMs)_timer.Interval=TimeSpan.FromMilliseconds(frameMs);
             if (_dirty) Render(state, now, p);
             UpdateHover(now, state, p);
         }
@@ -397,7 +436,15 @@ internal sealed class Widget : IDisposable
         }
         if (_popup == null && hover != AdvancedPopup.Kind.None)
         { _popup = new AdvancedPopup(_media); _popup.Configure(_settings); }
-        _popup?.Update(now,p,_screen,hover,anchor,_buttons,_visualizerHit,cursor,state,_cover);
+        _popup?.Update(now,p,_screen,hover,anchor,_buttons,_visualizerHit,cursor,state,_cover,Accent);
+    }
+
+    private static Color SampleAccent(Bitmap image)
+    {
+        var samples=new Color[64];
+        for(int y=0;y<8;y++)for(int x=0;x<8;x++)
+            samples[y*8+x]=image.GetPixel((2*x+1)*image.Width/16,(2*y+1)*image.Height/16);
+        return AppearancePolicy.FromCover(samples);
     }
 
     private static Bitmap ConvertImage(BitmapSource source)
@@ -437,7 +484,7 @@ internal sealed class Widget : IDisposable
         float height = p.Height, width = p.Width;
         var white = Color.FromArgb(245, 245, 250);
         var muted = Color.FromArgb(210, 216, 225);
-        var accent = Color.FromArgb(203, 166, 247);
+        var accent = Accent;
         using var ink = new SolidBrush(white);
         using var sub = new SolidBrush(muted);
         using var mauve = new SolidBrush(accent);
@@ -473,35 +520,59 @@ internal sealed class Widget : IDisposable
             if (_lastFraction >= .999) g.DrawEllipse(pen, ring);
             else g.DrawArc(pen, ring, -90, (float)(_lastFraction * 360));
         }
-        float barsWidth = _settings.Visualizer ? Math.Min(_settings.VisualizerWidth*s,Math.Max(84*s,width-150*s)) : 0;
+        float barsWidth = _settings.Visualizer ? Math.Min(_settings.VisualizerWidth*s,
+            Math.Max(55*s,width-(_settings.LayoutMode==WidgetLayoutMode.Compact?212:190)*s)) : 0;
         float buttonWidth = 29*s, buttonHeight = Math.Min(height, 34*s);
         float controlsLeft = width - barsWidth - 3*buttonWidth - 7*s;
         _visualizerHit = _settings.Visualizer ? new RectangleF(width-barsWidth-2*s, (height-buttonHeight)/2, barsWidth, buttonHeight) : RectangleF.Empty;
         _controlsHit = new RectangleF(controlsLeft, (height-buttonHeight)/2, width-controlsLeft, buttonHeight);
         using (var hit = new SolidBrush(Color.FromArgb(1,0,0,0))) g.FillRectangle(hit, _controlsHit);
         float textLeft = ring.Right + 8*s, textWidth = Math.Max(1, controlsLeft - textLeft - 5*s);
-        using var titleFont = new Font("Segoe UI", 13*s, FontStyle.Regular, GraphicsUnit.Pixel);
-        using var artistFont = new Font("Segoe UI", 11.5f*s, FontStyle.Regular, GraphicsUnit.Pixel);
-        using var fmt = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-        string title = state.HasSession && state.Title.Length > 0 ? state.Title : _settings.Source.ToString();
-        string artist = state.HasSession ? state.Artist : "In attesa della sorgente";
-        g.DrawString(title, titleFont, ink, new RectangleF(textLeft, height/2-16*s, textWidth, 19*s), fmt);
-        g.DrawString(artist, artistFont, sub, new RectangleF(textLeft, height/2+1*s, textWidth, 17*s), fmt);
+        using var titleFont=LayerText.Font(13.5f*s,_settings.SairaFont);
+        using var artistFont=LayerText.Font(11.5f*s,_settings.SairaFont);
+        string title=state.HasSession&&state.Title.Length>0?state.Title:_settings.Source.ToString();
+        string artist=state.HasSession?state.Artist:"In attesa della sorgente";
+        var titleBox=LayerText.Pixels(new RectangleF(textLeft/s,height/(2*s)-17,textWidth/s,19),s);
+        var artistBox=LayerText.Pixels(new RectangleF(textLeft/s,height/(2*s)+1,textWidth/s,16),s);
+        string key=state.TrackKey+"\n"+title;
+        if(!_titleMeasured||_titleKey!=key||_titleScale!=s||_titleViewport!=titleBox.Width)
+        {
+            _titleKey=key;_titleScale=s;_titleViewport=titleBox.Width;
+            _titleMeasure=LayerText.Measure(g,title,titleFont);_titleStarted=now;_titleMeasured=true;
+        }
+        _titleOffset=PlaylistTitlePolicy.Offset(_settings.TrackTitles,_titleMeasure/s,_titleViewport/s,now-_titleStarted)*s;
+        LayerText.Draw(g,title,titleFont,ink,titleBox,_settings.TrackTitles,_titleOffset,_titleMeasure,PlaylistTitlePolicy.Gap*s);
+        if(_settings.SourceBadge&&artistBox.Width>42*s)
+        {
+            string label=_settings.Source switch {PlayerSource.Spotifast=>"SF",PlayerSource.Soloist=>"SO",_=>"SP"};
+            var badge=new RectangleF(artistBox.Left,artistBox.Top+2*s,20*s,12*s);
+            using var badgeBg=new SolidBrush(Color.FromArgb(65,accent));
+            g.FillRectangle(badgeBg,badge);
+            using var badgeFont=LayerText.Font(9*s,_settings.SairaFont);
+            LayerText.Draw(g,label,badgeFont,mauve,badge,center:true);
+            artistBox=RectangleF.FromLTRB(badge.Right+4*s,artistBox.Top,artistBox.Right,artistBox.Bottom);
+        }
+        LayerText.Draw(g,artist,artistFont,sub,artistBox);
         for (int i=0;i<3;i++)
         {
             var r = new RectangleF(controlsLeft + i*buttonWidth, (height-buttonHeight)/2, buttonWidth, buttonHeight);
             _buttons[i] = r;
             bool enabled = i == 0 ? state.Previous : i == 1 ? state.Toggle : state.Next;
             // Alpha 1 makes the full button hit-testable without a visible backdrop.
-            using var hit = new SolidBrush(_feedbackControl == i && now < _feedbackUntil
-                ? Color.FromArgb(95, 203, 166, 247) : Color.FromArgb(1, 0, 0, 0));
+            using var hit = new SolidBrush(Color.FromArgb(1,0,0,0));
             g.FillRectangle(hit, r);
             using var glyph = new SolidBrush(enabled ? white : Color.FromArgb(85, white));
-            float cx = r.Left+r.Width/2, cy=r.Top+r.Height/2, d=7.5f*s;
+            float cx=r.Left+r.Width/2,cy=r.Top+r.Height/2,d=6.2f*s;
+            float radius=11.4f*s;
+            var circle=new RectangleF(cx-radius,cy-radius,radius*2,radius*2);
+            if(_feedbackControl==i&&now<_feedbackUntil)
+            {using var feedback=new SolidBrush(Color.FromArgb(75,accent));g.FillEllipse(feedback,circle);}
+            using(var border=new Pen(Color.FromArgb(enabled?(i==1?160:94):48,i==1?accent:white),1.05f*s))
+                g.DrawEllipse(border,circle);
             if (i == 1 && _displayPlaying)
             {
-                g.FillRectangle(glyph, cx-4.8f*s, cy-d, 3.2f*s, 2*d);
-                g.FillRectangle(glyph, cx+1.6f*s, cy-d, 3.2f*s, 2*d);
+                g.FillRectangle(glyph, cx-4.2f*s, cy-d, 2.8f*s, 2*d);
+                g.FillRectangle(glyph, cx+1.4f*s, cy-d, 2.8f*s, 2*d);
             }
             else if (i == 0)
             {
@@ -601,6 +672,12 @@ internal sealed class Widget : IDisposable
             if(h<=thickness+.01f)g.FillEllipse(brush,cx-radius,y,thickness,h);
             else{g.FillRectangle(brush,cx-radius,y+radius,thickness,h-thickness);g.FillEllipse(brush,cx-radius,y,thickness,thickness);g.FillEllipse(brush,cx-radius,y+h-thickness,thickness,thickness);}
         }
+    }
+
+    private bool Wheel(int screenX,int screenY,int detents)
+    {
+        if(!_settings.WheelVolume||!_visible||_placement is not { } p||!_visualizerHit.Contains(screenX-p.X,screenY-p.Y))return false;
+        return _popup?.AdjustVolume(detents,Environment.TickCount64)==true;
     }
 
     private void Click(int x, int y)

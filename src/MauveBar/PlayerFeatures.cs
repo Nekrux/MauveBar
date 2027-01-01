@@ -57,7 +57,7 @@ internal sealed record PinnedPlaylist(string Title, string Uri, string Thumbnail
 }
 
 internal sealed record SpotifastSnapshot(string Title, string Artist, int PositionMs, int DurationMs,
-    int Volume, bool Shuffle, RepeatMode Repeat, bool Playing)
+    int Volume, bool Shuffle, RepeatMode Repeat, bool Playing, bool? Saved = null)
 {
     public static SpotifastSnapshot? Parse(string? response)
     {
@@ -73,7 +73,8 @@ internal sealed record SpotifastSnapshot(string Title, string Artist, int Positi
         RepeatMode? repeat = p[8] switch
         { "off" => RepeatMode.Off, "context" => RepeatMode.List, "track" => RepeatMode.Track, _ => null };
         if (!repeat.HasValue) return null;
-        return new(p[1],p[2],Math.Min(position,duration),duration,volume,p[7]=="on",repeat.Value,p[0]=="playing");
+        bool? saved=p.Length>10?p[10] switch {"yes"=>true,"no"=>false,_=>(bool?)null}:null;
+        return new(p[1],p[2],Math.Min(position,duration),duration,volume,p[7]=="on",repeat.Value,p[0]=="playing",saved);
     }
     public static string RepeatVerb(RepeatMode mode) => "repeat-set " + (mode switch
     { RepeatMode.List => "context", RepeatMode.Track => "track", _ => "off" });

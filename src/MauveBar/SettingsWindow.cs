@@ -16,9 +16,9 @@ internal sealed class SettingsWindow : Window
     private readonly Action<Settings> _apply;
     private readonly Func<string> _diagnostic;
     private readonly CancellationTokenSource _closing = new();
-    private readonly ComboBox _source, _route, _anchor, _mode, _playlistTitles;
+    private readonly ComboBox _source, _route, _anchor, _mode, _playlistTitles, _trackTitles, _accent, _layoutMode;
     private readonly TextBox _offset, _width, _exactId, _diagnostics;
-    private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen, _autoPosition, _centerBars, _showBaseline;
+    private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen, _autoPosition, _centerBars, _showBaseline, _sairaFont, _sourceBadge, _wheelVolume, _showFavorite;
     private readonly Slider _sensitivity, _opacity, _popupOpacity, _coverSize, _barCount, _vizWidth, _vizHeight;
     private readonly TextBlock _feedback, _countLabel;
     private readonly StackPanel _columnsOptions, _alignOptions, _vizOptions;
@@ -32,7 +32,8 @@ internal sealed class SettingsWindow : Window
     private readonly Button[] _pinFetch = new Button[4];
     private readonly string[] _pinArt = new string[4];
     private readonly int[] _pinRevision = new int[4];
-    private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _timer, _previewTimer;
+    private bool _windowShown;
     private readonly Grid _host = new();
     private readonly FrameworkElement[] _pages = new FrameworkElement[4];
     private readonly Button[] _nav = new Button[4];
@@ -49,7 +50,12 @@ internal sealed class SettingsWindow : Window
     public SettingsWindow(Settings settings, Action<Settings> apply, Func<string> diagnostic)
     {
         _apply=apply; _diagnostic=diagnostic;
-        Title="MauveBar — Impostazioni"; Width=1000; Height=750; MinWidth=800; MinHeight=520;
+        Title="MauveBar — Impostazioni";
+        var area=SystemParameters.WorkArea;
+        MinWidth=Math.Min(810,area.Width);MinHeight=Math.Min(520,area.Height);
+        var size=ReadWindowSize();
+        Width=Math.Clamp(size.width??1120,MinWidth,Math.Max(MinWidth,area.Width-24));
+        Height=Math.Clamp(size.height??810,MinHeight,Math.Max(MinHeight,area.Height-24));
         WindowStartupLocation=WindowStartupLocation.CenterScreen; Background=Palette.Base; Foreground=Palette.Text;
         FontFamily=new FontFamily("Segoe UI"); FontSize=13;
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new Uri("/MauveBar;component/SettingsTheme.xaml",UriKind.RelativeOrAbsolute) });
@@ -59,7 +65,7 @@ internal sealed class SettingsWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1,GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
         var header=new DockPanel { Margin=new Thickness(0,0,0,18) };
-        var version=Label("0.9.2",12,Palette.Muted); DockPanel.SetDock(version,Dock.Right); header.Children.Add(version);
+        var version=Label("0.9.3",12,Palette.Muted); DockPanel.SetDock(version,Dock.Right); header.Children.Add(version);
         var title=Label("MauveBar",26); title.FontWeight=FontWeights.SemiBold; header.Children.Add(title);
         root.Children.Add(header);
         var nav=new System.Windows.Controls.Primitives.UniformGrid { Rows=1, Columns=4, Margin=new Thickness(0,0,0,18) };
@@ -85,16 +91,24 @@ internal sealed class SettingsWindow : Window
         _opacity=Range(appearance,"Sfondo del widget",0,1,.05,settings.SurfaceOpacity,v=>v.ToString("P0"));
         _popupOpacity=Range(appearance,"Opacità degli overlay",.75,1,.01,settings.OverlayOpacity,v=>v.ToString("P0"));
         _coverSize=Range(appearance,"Diametro copertina",22,38,1,settings.CoverSize,v=>$"{v:F0} px");
+        _accent=Combo(appearance,"Colore di accento",new[]{"Mauve · lavanda","Dalla copertina","Neutro"},(int)settings.Accent);
+        _sairaFont=Check(appearance,"Font Saira per widget e overlay",settings.SairaFont);
+        _trackTitles=Combo(appearance,"Titoli lunghi dei brani",new[]{"Avanti e indietro","Scorrimento continuo","Fermi con puntini"},(int)settings.TrackTitles);
+        _sourceBadge=Check(appearance,"Mostra sigla del player",settings.SourceBadge);
+        _showFavorite=Check(appearance,"Cuore nel popup copertina (Spotifast compatibile)",settings.ShowFavorite);
         var location=Card(wr,"Posizione");
         _autoPosition=Check(location,"Aggancia a sinistra delle icone centrali",settings.AutoPosition);
         _anchor=Combo(location,"Lato (posizione manuale)",new[]{"Da destra","Da sinistra"},(int)settings.Anchor);
         _offset=Field(location,"Margine manuale · px",settings.Offset.ToString());
-        _width=Field(location,"Larghezza widget · px",settings.Width.ToString());
+        _layoutMode=Combo(location,"Dimensioni",new[]{"Larghezza fissa","Adatta al titolo","Compatta"},(int)settings.LayoutMode);
+        _width=Field(location,"Larghezza fissa o massima · px",settings.Width.ToString());
         void UpdateAnchor(){_anchor.IsEnabled=_offset.IsEnabled=_autoPosition.IsChecked!=true;}
         _autoPosition.Checked+=(_,_)=>UpdateAnchor(); _autoPosition.Unchecked+=(_,_)=>UpdateAnchor(); UpdateAnchor();
         var behavior=Card(wr,"Comportamento");
         _hideIdle=Check(behavior,"Nascondi senza sorgente musicale",settings.HideWhenNoSource);
         _hideFullscreen=Check(behavior,"Sospendi rendering a schermo intero",settings.HideInFullscreen);
+        _wheelVolume=Check(behavior,"Rotellina sul visualizzatore · volume",settings.WheelVolume);
+        behavior.Children.Add(Label("La rotellina è opzionale: richiede un controllo volume disponibile nel popup.",12,Palette.Muted));
         _pages[0]=widget;
 
         // Visualizzatore
@@ -103,7 +117,7 @@ internal sealed class SettingsWindow : Window
         _spectrum=Check(enable,"Visualizzatore audio attivo",settings.Visualizer);
         _styleCard=CardBorder(vl,out var style,"Stile");
         _mode=Combo(style,"Tipo di visualizzazione",Styles,(int)settings.VisualizerMode);
-        Caption(style,"Anteprima dello stile");
+        Caption(style,"Anteprima animata · simulazione");
         _preview=new VizPreview { Height=108, Margin=new Thickness(0,12,0,5) };
         style.Children.Add(new Border { Background=Palette.Base, CornerRadius=new CornerRadius(8), Child=_preview });
         _styleDescription=Label("",12,Palette.Muted); _styleDescription.Margin=new Thickness(0,7,0,0); style.Children.Add(_styleDescription);
@@ -171,6 +185,12 @@ internal sealed class SettingsWindow : Window
             catch{updateText.Text="Impossibile aprire il browser.";}
         };
         updates.Children.Add(updateCheck);updates.Children.Add(updateText);updates.Children.Add(updateOpen);
+        var about=Card(sl,"Informazioni");
+        about.Children.Add(Label("MauveBar · Nekrux",14));
+        about.Children.Add(Button("Apri repository GitHub",()=>{
+            try {System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/Nekrux/MauveBar"){UseShellExecute=true});}
+            catch {_feedback.Text="Impossibile aprire il browser.";}
+        },new Thickness(0,10,0,0)));
         var diagnostics=Card(sr,"Diagnostica locale");
         _diagnostics=new TextBox { IsReadOnly=true, AcceptsReturn=true, TextWrapping=TextWrapping.Wrap, Height=330, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, FontSize=12 };
         diagnostics.Children.Add(_diagnostics);
@@ -180,9 +200,16 @@ internal sealed class SettingsWindow : Window
         _pages[3]=system;
         _timer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(2)};
         _timer.Tick+=(_,_)=>RefreshDiagnostic();
+        _previewTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(40)};
+        _previewTimer.Tick+=(_,_)=>{
+            if(IsVisible&&_selectedPage==1&&_spectrum.IsChecked==true&&SystemParameters.ClientAreaAnimation)
+            { _preview.Phase=(Environment.TickCount64%20000)/1000d;_preview.InvalidateVisual(); }
+        };
         for(int i=0;i<4;i++) _host.Children.Add(_pages[i]);
         Content=root;
-        Closed+=(_,_)=>{_timer.Stop(); _closing.Cancel();};
+        Loaded+=(_,_)=>_windowShown=true;
+        Closing+=(_,_)=>{if(_windowShown)SaveWindowSize();};
+        Closed+=(_,_)=>{_timer.Stop();_previewTimer.Stop();_closing.Cancel();};
         SelectPage(0);
     }
 
@@ -217,6 +244,7 @@ internal sealed class SettingsWindow : Window
             transform.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(selected>previous?16:-16,0,duration){FillBehavior=FillBehavior.Stop,EasingFunction=ease});
         }
         _timer.Stop(); if(selected==3){RefreshDiagnostic(); _timer.Start();}
+        _previewTimer.Stop(); if(selected==1&&SystemParameters.ClientAreaAnimation)_previewTimer.Start();
     }
 
     private void UpdateViz()
@@ -326,6 +354,9 @@ internal sealed class SettingsWindow : Window
                 Source=(PlayerSource)_source.SelectedIndex, Route=(AudioRoute)_route.SelectedIndex, ExactSessionId=_exactId.Text,
                 Anchor=(BarAnchor)_anchor.SelectedIndex, Offset=offset, Width=width, AutoPosition=_autoPosition.IsChecked==true,
                 SurfaceOpacity=_opacity.Value, OverlayOpacity=_popupOpacity.Value, CoverSize=(int)_coverSize.Value,
+                Accent=(AccentMode)_accent.SelectedIndex, LayoutMode=(WidgetLayoutMode)_layoutMode.SelectedIndex,
+                SairaFont=_sairaFont.IsChecked==true,SourceBadge=_sourceBadge.IsChecked==true,WheelVolume=_wheelVolume.IsChecked==true,ShowFavorite=_showFavorite.IsChecked==true,
+                TrackTitles=(PlaylistTitleMotion)_trackTitles.SelectedIndex,
                 Visualizer=_spectrum.IsChecked==true, VisualizerMode=(VisualizerStyle)_mode.SelectedIndex, PlaylistTitles=(PlaylistTitleMotion)_playlistTitles.SelectedIndex, Playlists=pins.ToArray(),
                 HideWhenNoSource=_hideIdle.IsChecked==true,HideInFullscreen=_hideFullscreen.IsChecked==true,
                 Sensitivity=_sensitivity.Value,BarCount=(int)_barCount.Value,CenterBars=_centerBars.IsChecked==true,
@@ -334,6 +365,29 @@ internal sealed class SettingsWindow : Window
             _feedback.Text="Impostazioni applicate.";
             if(SystemParameters.ClientAreaAnimation)_feedback.BeginAnimation(OpacityProperty,new DoubleAnimation(.25,1,TimeSpan.FromMilliseconds(200)){FillBehavior=FillBehavior.Stop});
         }catch(Exception ex){_feedback.Text=$"Impossibile salvare: {ex.Message}";}
+    }
+    private static string WindowSizePath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MauveBar","window-size.json");
+    private static (double? width,double? height) ReadWindowSize()
+    {
+        try
+        {
+            var a=System.Text.Json.JsonSerializer.Deserialize<double[]>(File.ReadAllText(WindowSizePath));
+            if(a is {Length:2}&&double.IsFinite(a[0])&&double.IsFinite(a[1])&&a[0]>0&&a[1]>0)return(a[0],a[1]);
+        }
+        catch{}
+        return(null,null);
+    }
+    private void SaveWindowSize()
+    {
+        try
+        {
+            var r=RestoreBounds;
+            double w=r.IsEmpty?Width:r.Width,h=r.IsEmpty?Height:r.Height;
+            if(!(w>0&&h>0&&double.IsFinite(w)&&double.IsFinite(h)))return;
+            Directory.CreateDirectory(Path.GetDirectoryName(WindowSizePath)!);
+            File.WriteAllText(WindowSizePath,System.Text.Json.JsonSerializer.Serialize(new[]{w,h}));
+        }
+        catch{}
     }
     private static string StartupDescription(StartupTask.Status status)
     {
@@ -374,13 +428,13 @@ internal sealed class SettingsWindow : Window
 
 internal sealed class VizPreview : FrameworkElement
 {
-    public VisualizerStyle Mode; public int Count=20;public bool Centered=true;public double WidthRatio=.6,HeightRatio=.8;
+    public VisualizerStyle Mode; public int Count=20;public bool Centered=true;public double WidthRatio=.6,HeightRatio=.8,Phase=0;
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
         double width=ActualWidth*(.52+.30*WidthRatio),height=ActualHeight*(.42+.30*HeightRatio), x=(ActualWidth-width)/2, y=ActualHeight/2;
         var brush=Palette.Accent;var pen=new Pen(brush,2.5){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round,LineJoin=PenLineJoin.Round};
-        double Value(double u)=>Math.Clamp(.14+.72*Math.Exp(-2.2*u)*Math.Abs(Math.Sin(u*13+1.1)),.08,1);
+        double Value(double u)=>Math.Clamp(.14+.72*Math.Exp(-2.2*u)*Math.Abs(Math.Sin(u*13+1.1+Phase*3)),.08,1);
         if(Mode is VisualizerStyle.Bars or VisualizerStyle.Dots or VisualizerStyle.Segments)
         {
             for(int i=0;i<Count;i++){double v=Value(i/(double)Math.Max(1,Count-1)),cx=x+(i+.5)*width/Count, h=height*v, w=Math.Max(2,width/Count*.48), top=Centered?y-h/2:y+height/2-h;
@@ -391,10 +445,10 @@ internal sealed class VizPreview : FrameworkElement
             }
         }
         else if(Mode==VisualizerStyle.Level){
-            for(int i=0;i<19;i++){double w=width/19-3;dc.DrawRoundedRectangle(i<13?brush:Palette.Dim,null,new Rect(x+i*width/19,y-6,Math.Max(1,w),12),2,2);}
+            for(int i=0;i<19;i++){double w=width/19-3;dc.DrawRoundedRectangle(i<Math.Round(11+5*Math.Sin(Phase*2))?brush:Palette.Dim,null,new Rect(x+i*width/19,y-6,Math.Max(1,w),12),2,2);}
         }
         else{
-            var geom=new StreamGeometry();using(var ctx=geom.Open()){for(int i=0;i<=64;i++){double u=i/64.0;double v=Mode==VisualizerStyle.Waveform?Math.Sin(u*35)*(.55+.35*Math.Cos(u*8)):Mode==VisualizerStyle.Pulse?.35*Math.Sin(u*13)+.18*Math.Cos(u*34):Value(u);double py=Mode is VisualizerStyle.Spectrum?y+height/2-v*height: y-v*height/2;var p=new Point(x+u*width,py);if(i==0)ctx.BeginFigure(p,false,false);else ctx.LineTo(p,true,false);}}dc.DrawGeometry(null,pen,geom);
+            var geom=new StreamGeometry();using(var ctx=geom.Open()){for(int i=0;i<=64;i++){double u=i/64.0;double v=Mode==VisualizerStyle.Waveform?Math.Sin(u*35+Phase*4)*(.55+.35*Math.Cos(u*8+Phase*1.6)):Mode==VisualizerStyle.Pulse?.35*Math.Sin(u*13+Phase*3)+.18*Math.Cos(u*34+Phase*5):Value(u);double py=Mode is VisualizerStyle.Spectrum?y+height/2-v*height: y-v*height/2;var p=new Point(x+u*width,py);if(i==0)ctx.BeginFigure(p,false,false);else ctx.LineTo(p,true,false);}}dc.DrawGeometry(null,pen,geom);
             if(Mode==VisualizerStyle.Mirror){dc.PushTransform(new ScaleTransform(1,-1,0,y));dc.DrawGeometry(null,pen,geom);dc.Pop();}
         }
     }

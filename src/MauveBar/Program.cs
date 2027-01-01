@@ -32,6 +32,7 @@ internal sealed class Program : Application
                 var smokeApp = new Application();
                 var window = new SettingsWindow(new Settings().Normalize(), _ => { }, () => "UI smoke test");
                 window.CheckLayout();
+                LayerText.Check();
                 window.Close();
                 smokeApp.Shutdown();
                 return 0;
@@ -160,7 +161,7 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.9.2 · Windows {Environment.OSVersion.Version}
+MauveBar 0.9.3 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}

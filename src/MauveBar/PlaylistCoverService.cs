@@ -85,7 +85,7 @@ internal static class PlaylistCoverService
         {
             if(!allowed(uri))throw new InvalidOperationException("Origine non supportata.");
             using var request=new HttpRequestMessage(HttpMethod.Get,uri);
-            request.Headers.UserAgent.ParseAdd("MauveBar/0.9.2");request.Headers.Accept.ParseAdd(accept);
+            request.Headers.UserAgent.ParseAdd("MauveBar/0.9.3");request.Headers.Accept.ParseAdd(accept);
             using var response=await Client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token).ConfigureAwait(false);
             if((int)response.StatusCode is >=300 and <400 && response.Headers.Location is Uri location)
             {uri=new Uri(uri,location);continue;}

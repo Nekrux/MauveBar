@@ -3,36 +3,33 @@
   <h1>MauveBar</h1>
   <p>Un piccolo widget musicale per la barra delle applicazioni di Windows.</p>
   <p><a href="https://github.com/Nekrux/MauveBar/releases/latest"><strong>Download</strong></a> · <a href="https://github.com/Nekrux/MauveBar/releases">Releases e changelog</a> · <a href="https://github.com/Nekrux/MauveBar/issues">Segnala un problema</a></p>
-  <img src="docs/playlist-concept.webp" width="760" alt="Mockup del widget, anello di avanzamento e playlist pinnate">
+  <img src="docs/playlist-concept.png" width="760" alt="Mockup del widget, anello di avanzamento e playlist pinnate">
   <p><em>Concept grafico illustrativo; la resa effettiva dipende dalla configurazione.</em></p>
 </div>
 
 ## Funzionalità
 
 - Titolo, artista, copertina e anello di avanzamento del brano.
-- Controlli precedente, play/pausa e successivo.
+- Controlli circolari discreti: precedente, play/pausa e successivo; titoli dei brani lunghi con scorrimento configurabile.
 - Popup allineati ai controlli: repeat, shuffle, volume con mute/ripristino e avanzamento cliccabile sulla copertina.
-- Per Spotifast compatibile: volume interno, seek, repeat, shuffle e fino a quattro playlist pinnate tramite il suo canale locale ufficiale.
-- Playlist configurabili con link Spotify, titolo, miniatura recuperabile da Spotify o locale, modalità di riproduzione e scorrimento configurabile dei titoli lunghi.
+- Per Spotifast compatibile: volume interno, seek, repeat, shuffle e fino a quattro playlist pinnate e preferiti tramite il suo canale locale ufficiale (cuore solo se lo stato salvato è restituito dal player).
+- Playlist configurabili con link Spotify, titolo, miniatura recuperabile da Spotify o locale, pulsanti dedicati play e shuffle e scorrimento configurabile dei titoli lunghi.
 - Visualizzatore audio in tempo reale: barre, spettro continuo, dot matrix, forma d’onda, spettro speculare, segmenti LED, impulso e livello.
-- Impostazioni a schede e due colonne, con controlli contestuali e opacità dei popup regolabile.
-- Posizionamento automatico accanto alle icone centrali, o manuale.
+- Impostazioni a schede e due colonne, con anteprima animata dei visualizzatori, controlli contestuali, font Saira opzionale e colori di accento mauve, neutro o ricavati dalla copertina.
+- Posizionamento automatico accanto alle icone centrali, o manuale; larghezza fissa, adattiva o compatta.
 - Sospensione del rendering a schermo intero, per non sovrapporsi ai giochi.
 - Avvio automatico configurabile, ritardato di 30 secondi per le nuove installazioni.
 - Verifica manuale degli aggiornamenti da Sistema, con link alla release GitHub.
 
 MauveBar è dedicato a **Spotifast, Spotify e Soloist**. Metadati e controlli principali provengono dalla sessione multimediale Windows selezionata; l'audio è limitato al processo del player, non al mix di sistema. Il canale locale di Spotifast è usato interagendo con i popup (i comandi già inviati possono completarsi dopo la chiusura); se non disponibile, seek/repeat/shuffle dipendono dal supporto Windows e il volume interno e le playlist restano disabilitati. Per Spotify desktop, il volume riguarda esclusivamente il mixer del player in Windows.
 
-Per pinnare una playlist: **Impostazioni → Playlist**, incolla il link o URI, usa **Recupera da Spotify** per scaricare titolo e copertina pubblici quando disponibili, oppure scegli una miniatura dal disco. Premi **Applica modifiche** per salvare. Attiva la modalità casuale se desiderata; l'ordine del primo brano è deciso dal player. Nella stessa scheda scegli come mostrare i titoli lunghi: avanti e indietro, scorrimento continuo o testo fermo. Le immagini pubbliche possono differire da quelle mostrate nel client Spotify; MauveBar privilegia le miniature quadrate e conserva le proporzioni.
+Per pinnare una playlist: **Impostazioni → Playlist**, incolla il link o URI, usa **Recupera da Spotify** per scaricare titolo e copertina pubblici quando disponibili, oppure scegli una miniatura dal disco. Premi **Applica modifiche** per salvare. Nel popup usa il pulsante play per avviare normalmente, o shuffle per la riproduzione casuale. Il clic sul titolo o sulla miniatura usa invece la modalità salvata nelle impostazioni; l’ordine effettivo è deciso dal player. Clicca sul tempo sotto la copertina per alternare tempo trascorso e residuo. Il cuore appare quando Spotifast comunica lo stato dei preferiti e permette di salvarlo o rimuoverlo. Nella stessa scheda scegli come mostrare i titoli lunghi: avanti e indietro, scorrimento continuo o testo fermo. Le immagini pubbliche possono differire da quelle mostrate nel client Spotify; MauveBar privilegia le miniature quadrate e conserva le proporzioni.
 
 ## Visualizzatori
 
-<p align="center"><img src="docs/visualizers-concept.webp" width="760" alt="Concept di barre centrate, spettro, dot matrix e forma d’onda"></p>
+<p align="center"><img src="docs/visualizers-concept.png" width="760" alt="Concept degli otto visualizzatori: barre, spettro, dot matrix, forma d’onda, speculare, segmenti, impulso e livello"></p>
 
-<details>
-<summary>Panoramica di tutti gli otto visualizzatori (mockup)</summary>
-<p align="center"><img src="docs/visualizers-overview.webp" width="760" alt="Rappresentazioni illustrative degli otto visualizzatori"></p>
-</details>
+
 
 *Le immagini sono concept grafici, non screenshot del desktop.*
 
@@ -68,4 +65,4 @@ Per generare l'installer è necessario anche Inno Setup 6; il file di configuraz
 
 ---
 
-MauveBar è un progetto indipendente, non affiliato a Spotify, Spotifast o FluentFlyout.
+MauveBar è un progetto indipendente, non affiliato a Spotify, Spotifast o FluentFlyout. Il font [Saira](https://github.com/Omnibus-Type/Saira) è distribuito con [SIL Open Font License 1.1](src/MauveBar/Assets/Fonts/OFL.txt); nessuna installazione di font a livello di sistema.

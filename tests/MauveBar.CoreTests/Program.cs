@@ -212,4 +212,16 @@ Check(PlaylistCoverPolicy.Title("Therapy - playlist by Playlist Author | Spotify
 Check(PlaylistCoverPolicy.Title("Playlist by a friend")=="Playlist by a friend","Preserve genuine title content");
 Check(PlaylistCoverPolicy.IsSquare(300,300)&&!PlaylistCoverPolicy.IsSquare(1200,630)&&!PlaylistCoverPolicy.IsSquare(0,0),"Prefer actual square art, never a wide social card");
 Check(PinnedPlaylist.Normalize(new[]{new PinnedPlaylist(new string('a',120),"spotify:playlist:"+playlistId,"",false)})[0].Title.Length==120,"Keep long playlist titles");
+Check(AppearancePolicy.Width(WidgetLayoutMode.Fixed,410,80,132,34,true)==410,"Fixed layout retains width");
+Check(AppearancePolicy.Width(WidgetLayoutMode.Compact,410,250,132,34,true)==300,"Compact layout retains cap");
+Check(AppearancePolicy.Width(WidgetLayoutMode.AutoFit,560,80,132,34,true)<AppearancePolicy.Width(WidgetLayoutMode.AutoFit,560,220,132,34,true),"Auto layout fits measured title");
+Check(AppearancePolicy.Width(WidgetLayoutMode.AutoFit,240,900,160,38,true)==240,"Auto layout respects configured cap");
+var coverAccent=AppearancePolicy.FromCover(new[]{System.Drawing.Color.FromArgb(200,40,55),System.Drawing.Color.FromArgb(180,35,45)});
+Check(coverAccent.R>coverAccent.G&&coverAccent.G>=155&&coverAccent.B>=155,"Cover accent preserves hue in readable range");
+Check(AppearancePolicy.FromCover(new[]{System.Drawing.Color.Gray,System.Drawing.Color.Black})==AppearancePolicy.Mauve,"Neutral cover uses mauve fallback");
+Check(AppearancePolicy.Accent(AccentMode.Mauve,coverAccent)==AppearancePolicy.Mauve&&AppearancePolicy.Accent(AccentMode.Cover,coverAccent)==coverAccent,"Opt-in cover accent");
+Check(SpotifastSnapshot.Parse("spotifast:now playing\tTrack\tArtist\tAlbum\t10\t200\t50\toff\toff\t\tyes\tdevice")?.Saved==true,"Read documented saved state");
+Check(SpotifastSnapshot.Parse("spotifast:now playing\tTrack\tArtist\tAlbum\t10\t200\t50\toff\toff\t\tno\tdevice")?.Saved==false,"Read documented unsaved state");
+Check(SpotifastSnapshot.Parse("spotifast:now playing\tTrack\tArtist\tAlbum\t10\t200\t50\toff\toff\t\tunknown\tdevice")?.Saved==null,"Unknown saved state never guessed");
+Check(SpotifastSnapshot.Parse("spotifast:now playing\tTrack\tArtist\tAlbum\t10\t200\t50\toff\toff")?.Saved==null,"Backward compatible older snapshot");
 Console.WriteLine($"{passed} checks passed.");

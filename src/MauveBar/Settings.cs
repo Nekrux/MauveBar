@@ -22,6 +22,13 @@ internal sealed record Settings
     public bool Visualizer { get; init; } = true;
     public VisualizerStyle VisualizerMode { get; init; } = VisualizerStyle.Bars;
     public PlaylistTitleMotion PlaylistTitles { get; init; } = PlaylistTitleMotion.Bounce;
+    public PlaylistTitleMotion TrackTitles { get; init; } = PlaylistTitleMotion.Bounce;
+    public AccentMode Accent { get; init; } = AccentMode.Mauve;
+    public WidgetLayoutMode LayoutMode { get; init; } = WidgetLayoutMode.Fixed;
+    public bool SairaFont { get; init; } = true;
+    public bool ShowFavorite { get; init; } = true;
+    public bool SourceBadge { get; init; } = false;
+    public bool WheelVolume { get; init; } = false;
     public PinnedPlaylist[] Playlists { get; init; } = Array.Empty<PinnedPlaylist>();
     public int CoverSize { get; init; } = 34;
     public int BarCount { get; init; } = 20;
@@ -37,8 +44,11 @@ internal sealed record Settings
 
     public Settings Normalize() => this with
     {
-        SchemaVersion = 7,
+        SchemaVersion = 8,
         PlaylistTitles = Enum.IsDefined(PlaylistTitles) ? PlaylistTitles : PlaylistTitleMotion.Bounce,
+        TrackTitles = Enum.IsDefined(TrackTitles) ? TrackTitles : PlaylistTitleMotion.Bounce,
+        Accent = Enum.IsDefined(Accent) ? Accent : AccentMode.Mauve,
+        LayoutMode = Enum.IsDefined(LayoutMode) ? LayoutMode : WidgetLayoutMode.Fixed,
         OverlayOpacity = double.IsFinite(OverlayOpacity) ? Math.Clamp(OverlayOpacity,.75,1) : .95,
         VisualizerWidth = Math.Clamp(VisualizerWidth,90,160),
         VisualizerHeight = Math.Clamp(VisualizerHeight,16,36),

@@ -17,7 +17,7 @@ namespace MauveBar;
 // Verify the localhost listener belongs to a known Spotifast process before use.
 internal sealed class SpotifastLocal
 {
-    internal enum Action { Read, Volume, Repeat, Shuffle, Seek, Playlist }
+    internal enum Action { Read, Volume, Repeat, Shuffle, Seek, Playlist, Favorite }
     internal sealed record Reading(string Session, string Track, SpotifastSnapshot? Snapshot, long At, string Status);
     private sealed record Work(MediaState State, Action Action, double Value, PinnedPlaylist? Pin, int Generation);
     private sealed record Endpoint(int Port, string Token, int Pid);
@@ -114,6 +114,7 @@ internal sealed class SpotifastLocal
                                     Action.Repeat => SpotifastSnapshot.RepeatVerb(HoverPolicy.NextRepeat(snap.Repeat)),
                                     Action.Shuffle => SpotifastSnapshot.ShuffleVerb(!snap.Shuffle),
                                     Action.Seek when snap.DurationMs > 0 && _current().TrackKey == work.State.TrackKey => snap.SeekVerb(work.Value),
+                                    Action.Favorite when snap.Saved.HasValue && _current().TrackKey == work.State.TrackKey => "save-toggle",
                                     _ => null
                                 };
                                 if (work.Action == Action.Playlist && work.Pin is { } pin && PinnedPlaylist.PlaylistUri(pin.Uri) is { } uri)
@@ -122,7 +123,8 @@ internal sealed class SpotifastLocal
                                     bool mode = await Exchange(endpoint,SpotifastSnapshot.ShuffleVerb(pin.Shuffle)) == "spotifast:ok";
                                     if (mode && Current(work)) verb = "play-uri " + uri;
                                 }
-                                if (verb != null && Current(work))
+                                if (verb != null && Current(work) &&
+                                    (work.Action!=Action.Favorite || _current().TrackKey==work.State.TrackKey))
                                 {
                                     bool ok = await Exchange(endpoint,verb) == "spotifast:ok";
                                     if (!ok) Publish(work,null,"Comando locale rifiutato");
