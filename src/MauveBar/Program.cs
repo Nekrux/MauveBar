@@ -29,14 +29,18 @@ internal sealed class Program : Application
         {
             try
             {
-                var app = new Application();
+                var smokeApp = new Application();
                 var window = new SettingsWindow(new Settings().Normalize(), _ => { }, () => "UI smoke test");
                 window.CheckLayout();
                 window.Close();
-                app.Shutdown();
+                smokeApp.Shutdown();
                 return 0;
             }
-            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            catch (Exception ex)
+            {
+                try { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(),"MauveBar-settings-smoke-error.txt"),ex.ToString()); } catch { }
+                Console.Error.WriteLine(ex); return 1;
+            }
         }
         // Installer commands do not start WPF, the audio capture or the widget.
         if (args.Length == 1 && (args[0] == "--enable-startup" || args[0] == "--remove-startup"))

@@ -33,7 +33,11 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process -FilePath 'build/MauveBar/MauveBar.exe' -ArgumentList '--check-settings-ui' -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "Settings UI smoke test failed: $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) {
+            $log = Join-Path $env:TEMP 'MauveBar-settings-smoke-error.txt'
+            if (Test-Path $log) { Get-Content $log }
+            throw "Settings UI smoke test failed: $($p.ExitCode)"
+          }
       - name: Package portable and installer
         id: package
         shell: pwsh
