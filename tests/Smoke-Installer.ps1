@@ -36,13 +36,20 @@ try {
     }
     $actual = ($task.Actions | Select-Object -First 1).Execute.Trim('"')
     if ($actual -ne $exe) { throw 'Startup action points at the wrong executable.' }
+    # Task Scheduler may omit default-valued XML elements when exporting a registered
+    # task. Inspect its actual CIM principal and trigger, not only the serialized XML.
     [xml]$xml = Export-ScheduledTask -TaskName $taskName -TaskPath '\'
-    if ($xml.Task.Triggers.LogonTrigger.Delay -ne 'PT30S' -or
-        $xml.Task.Principals.Principal.LogonType -ne 'InteractiveToken' -or
-        $xml.Task.Principals.Principal.RunLevel -ne 'LeastPrivilege' -or
-        -not $task.Settings.Enabled) {
-        throw 'Startup task does not have the expected delay, session or privilege level.'
-    }
+    $delay = [string]($task.Triggers | Select-Object -First 1).Delay
+    if ([string]::IsNullOrWhiteSpace($delay)) { $delay = [string]$xml.Task.Triggers.LogonTrigger.Delay }
+    $seconds = [System.Xml.XmlConvert]::ToTimeSpan($delay).TotalSeconds
+    $logon = [string]$task.Principal.LogonType
+    $level = [string]$task.Principal.RunLevel
+    $state = [string]$task.State
+    Write-Host "Startup task properties: delay=$seconds seconds; logon=$logon; run level=$level; state=$state"
+    if ($seconds -ne 30) { throw 'Incorrect startup delay.' }
+    if ($logon -notin @('Interactive', 'InteractiveToken', '3')) { throw 'Incorrect startup logon type.' }
+    if ($level -notin @('Limited', 'LeastPrivilege', '0')) { throw 'Startup task requests elevation.' }
+    if ($state -eq 'Disabled' -or [string]$xml.Task.Settings.Enabled -eq 'false') { throw 'Startup task is disabled.' }
     Write-Host 'PASS: setup installed the application and created the opt-in 30-second startup task.'
     # The other (portable) copy must not remove the installed copy's task.
     Invoke-Checked $portable @('--remove-startup')
