@@ -93,7 +93,7 @@ internal sealed class Widget : IDisposable
     public bool ManuallySuspended => _manualSuspend;
     public string CoverRenderStatus { get; private set; } = "In attesa";
     public string PlaybackRenderStatus => $"Icona: {(_displayPlaying ? "pausa" : "play")} | picco visualizzatore: {_spectrumPeak:F2}";
-    public string PerformanceStatus => $"Frame: {_frames} (OK {_presentedFrames}, errori {_failedFrames}) · ultimo {_lastFrameMs:F1} ms · max {_peakFrameMs:F1} ms | ripristino dopo rilevamento desktop: {_lastRestoreMs} ms | max intervallo timer: {_maxTickGap} ms | ripristini ordine: {_orderRepairs}";
+    public string PerformanceStatus => $"Frame: {_frames} (OK {_presentedFrames}, errori {_failedFrames}) · ultimo {_lastFrameMs:F1} ms · max {_peakFrameMs:F1} ms | ripristino dopo rilevamento desktop: {_lastRestoreMs} ms | max intervallo timer: {_maxTickGap} ms | ripristini ordine: {_orderRepairs} | {_popup?.Performance ?? "Popup non aperto"}";
     public Widget(Settings settings, MediaService media, ProcessAudio audio, Spectrum spectrum)
     {
         _settings = settings; _media = media; _audio = audio; _spectrum = spectrum;
@@ -106,7 +106,7 @@ internal sealed class Widget : IDisposable
     public void ApplySettings(Settings settings)
     {
         bool reanchor = settings.AutoPosition && !_settings.AutoPosition;
-        _popup?.Hide(); _popup?.Configure(settings); _settings = settings; Array.Clear(_detailLevels); Array.Clear(_energy); Array.Clear(_wave); _waveGain=0; _dirty = true; _nextPlacement = 0;
+        _popup?.Hide(discardReading:true); _popup?.Configure(settings); _settings = settings; Array.Clear(_detailLevels); Array.Clear(_energy); Array.Clear(_wave); _waveGain=0; _dirty = true; _nextPlacement = 0;
         if (reanchor) RequestAnchor();
         Tick();
     }

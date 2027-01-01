@@ -59,10 +59,10 @@ internal sealed class SpotifastLocal
         }
     }
 
-    public void ClearPending()
+    public void ClearPending(bool discardReading=false)
     {
         lock (_gate) { _pending = null; Interlocked.Increment(ref _generation); }
-        _state = new("", "", null, 0, "Chiuso");
+        if(discardReading)_state = new("", "", null, 0, "Chiuso");
     }
 
     private bool Current(Work work)
@@ -85,14 +85,18 @@ internal sealed class SpotifastLocal
                     if (endpoint == null) Publish(work,null,"Canale locale non disponibile");
                     else
                     {
-                        var snap = SpotifastSnapshot.Parse(await Exchange(endpoint,"nowplaying"));
+                        long now=Environment.TickCount64;
+                        var r=_state;
+                        var snap=work.Action!=Action.Read && now-r.At<=1200 ? Available(work.State,now) : null;
+                        bool cached=snap!=null;
+                        snap ??= SpotifastSnapshot.Parse(await Exchange(endpoint,"nowplaying"));
                         if (!Current(work)) { /* popup closed or player changed */ }
                         else if (snap == null || (work.State.Title.Length > 0 &&
                             !string.Equals(work.State.Title,snap.Title,StringComparison.OrdinalIgnoreCase)))
                             Publish(work,null,"Snapshot non corrispondente al brano");
                         else
                         {
-                            Publish(work,snap,"Spotifast locale");
+                            if(!cached)Publish(work,snap,"Spotifast locale");
                             if (work.Action != Action.Read && Current(work))
                             {
                                 string? verb = work.Action switch
@@ -115,7 +119,7 @@ internal sealed class SpotifastLocal
                                     if (!ok) Publish(work,null,"Comando locale rifiutato");
                                     else
                                     {
-                                        await Task.Delay(120);
+                                        await Task.Delay(70);
                                         var updated = SpotifastSnapshot.Parse(await Exchange(endpoint,"nowplaying"));
                                         var current = _current();
                                         if (updated != null && (string.IsNullOrEmpty(current.Title) ||

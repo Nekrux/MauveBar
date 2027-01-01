@@ -26,13 +26,13 @@ try {
     # The first-run and repeated-removal paths must be harmless.
     Invoke-Checked $portable @('--remove-startup')
     if (Find-Task) { throw 'Removing a missing task unexpectedly created one.' }
-    Invoke-Checked $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-', '/TASKS=autostart', ('/DIR="{0}"' -f $dir))
+    Invoke-Checked $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-', ('/DIR="{0}"' -f $dir))
     if (-not (Test-Path $exe)) { throw 'Installer did not install MauveBar.exe.' }
     $task = Find-Task
     if (-not $task) {
         # Retry the exact CLI directly to provide diagnostic details if Setup was unable to register it.
         Invoke-Checked $exe @('--enable-startup')
-        throw 'Setup did not create its selected startup task.'
+        throw 'Setup did not create its default startup task.'
     }
     $actual = ($task.Actions | Select-Object -First 1).Execute.Trim('"')
     if ($actual -ne $exe) { throw 'Startup action points at the wrong executable.' }
@@ -50,12 +50,19 @@ try {
     if ($logon -notin @('Interactive', 'InteractiveToken', '3')) { throw 'Incorrect startup logon type.' }
     if ($level -notin @('Limited', 'LeastPrivilege', '0')) { throw 'Startup task requests elevation.' }
     if ($state -eq 'Disabled' -or [string]$xml.Task.Settings.Enabled -eq 'false') { throw 'Startup task is disabled.' }
-    Write-Host 'PASS: setup installed the application and created the opt-in 30-second startup task.'
+    Write-Host 'PASS: setup installed the application and created the default 30-second startup task.'
     # The other (portable) copy must not remove the installed copy's task.
     Invoke-Checked $portable @('--remove-startup')
     if (-not (Find-Task)) { throw 'Portable removal deleted another copy''s task.' }
     Invoke-Checked $exe @('--enable-startup')
     if (-not (Find-Task)) { throw 'Repeated startup configuration failed.' }
+    # Reinstall after the user deliberately disables startup: never silently re-enable it.
+    Invoke-Checked $exe @('--remove-startup')
+    if (Find-Task) { throw 'User startup disable failed.' }
+    Invoke-Checked $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-', ('/DIR="{0}"' -f $dir))
+    if (Find-Task) { throw 'Reinstallation re-enabled the user-disabled startup task.' }
+    Invoke-Checked $exe @('--enable-startup')
+    if (-not (Find-Task)) { throw 'Could not manually re-enable startup.' }
     $uninstaller = Get-ChildItem -LiteralPath $dir -Filter 'unins*.exe' | Select-Object -First 1
     if (-not $uninstaller) { throw 'Uninstaller is missing.' }
     Invoke-Checked $uninstaller.FullName @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')

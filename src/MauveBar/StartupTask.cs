@@ -75,7 +75,7 @@ internal static class StartupTask
     {
         var current = Inspect();
         if (current.Error != null) throw new InvalidOperationException(current.Error);
-        if (current.Enabled && current.CurrentCopy) return;
+        if (current.Exists && (!current.Enabled || current.CurrentCopy)) return;
         Configure(true, current.Enabled ? current.Delay : StartupPolicy.DefaultDelay);
     }
 

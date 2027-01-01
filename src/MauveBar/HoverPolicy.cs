@@ -5,6 +5,16 @@ namespace MauveBar;
 internal enum RepeatMode { Off, List, Track }
 internal static class HoverPolicy
 {
+    public const int OpenDelayMs=80, CloseGraceMs=380, DragCommandMs=90, FadeMs=120;
+    public static bool NeedsFrame(bool dirty,bool pointerMoved,bool fading,long now,long nextIdle)
+        => dirty||pointerMoved||fading||now>=nextIdle;
+    public static byte FadeAlpha(long elapsed,bool animate)
+    {
+        if(!animate)return 255;
+        double t=Math.Clamp(elapsed/(double)FadeMs,0,1);
+        return (byte)Math.Round(72+183*(1-Math.Pow(1-t,3)));
+    }
+
     public static RepeatMode NextRepeat(RepeatMode mode) => mode switch
     {
         RepeatMode.Off => RepeatMode.List,

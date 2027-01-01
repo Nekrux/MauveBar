@@ -3,12 +3,14 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Diagnostics;
+using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
 namespace MauveBar;
 
 // One non-activating layered surface shared between the two independent hover regions.
-// No extra UI timer, global input hook, or continuously running local-channel poll.
+// Frame clock is active only while a popup is visible. No global input hook or idle polling.
 internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
 {
     internal enum Kind { None, Cover, Controls }
@@ -18,7 +20,16 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
     private LayerBuffer? _buffer;
     private TaskbarNative.Placement _place;
     private Kind _kind, _candidate;
-    private long _entered, _lastInside, _nextFrame, _nextRead, _lastDrag;
+    private long _entered, _lastInside, _nextFrame, _nextRead, _lastDrag, _openedAt;
+    private readonly DispatcherTimer _frameTimer;
+    private Bitmap? _image;
+    private bool _frameDirty, _animate;
+    private TaskbarNative.Point? _lastPointer;
+    private SpotifastLocal.Reading? _lastDirect;
+    private PlayerVolume.Reading? _lastVolume;
+    private int _frames;
+    private double _maxFrameMs;
+    public string Performance=>$"Popup: {_frames} frame · max {_maxFrameMs:F1} ms";
     private bool _visible, _drag;
     private float? _dragLevel;
     private long _dragUntil;
@@ -40,6 +51,8 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
         _volume=new PlayerVolume(() => _media.Suspended ? MediaState.Empty : _media.State);
         _direct=new SpotifastLocal(() => _media.Suspended ? MediaState.Empty : _media.State);
         _arrow=TaskbarNative.ArrowCursor();
+        _frameTimer=new DispatcherTimer(DispatcherPriority.Render){Interval=TimeSpan.FromMilliseconds(16)};
+        _frameTimer.Tick+=(_,_)=>Frame();
         CreateHandle(new Forms.CreateParams { Caption="MauveBar controlli", X=-32000,Y=-32000,Width=1,Height=1,
             Style=unchecked((int)0x80000000),ExStyle=0x08000000|0x00000080|0x00080000|0x00000008 });
     }
@@ -67,10 +80,11 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
     public void Update(long now,TaskbarNative.Placement widget,TaskbarNative.Rect screen,
         Kind hover,RectangleF anchor,RectangleF[] buttons,RectangleF visualizer,TaskbarNative.Point cursor,MediaState state,Bitmap? image)
     {
-        if(_visible && (_state.AudioPid!=state.AudioPid || _state.SelectedSource!=state.SelectedSource ||
-            _state.SelectedRoute!=state.SelectedRoute || _state.SessionId!=state.SessionId)) Hide();
+        if(_state.AudioPid!=state.AudioPid || _state.SelectedSource!=state.SelectedSource ||
+            _state.SelectedRoute!=state.SelectedRoute || _state.SessionId!=state.SessionId) Hide(discardReading:true);
         if(_state.TrackKey!=state.TrackKey) _nextRead=0;
-        _state=state;
+        if(!Equals(_state,state)||!ReferenceEquals(_image,image))_frameDirty=true;
+        _state=state;_image=image;
         if(_drag && (Forms.Control.MouseButtons & Forms.MouseButtons.Left)==0)
         { _drag=false;TaskbarNative.EndCapture(); }
         if(_visible && hover==_kind) _lastInside=now;
@@ -78,14 +92,27 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
         if(_visible)
         {
             if(_drag || (Inside(_place,cursor)&&TaskbarNative.HitWindow(Handle,cursor))) _lastInside=now;
-            if(now-_lastInside>420){Hide();return;}
+            if(now-_lastInside>HoverPolicy.CloseGraceMs){Hide();return;}
         }
         else
         {
-            if(hover==Kind.None){_candidate=Kind.None;return;}
-            if(_candidate!=hover){_candidate=hover;_entered=now;return;}
-            if(now-_entered<180)return;
-            _kind=hover;_lastInside=now;_nextFrame=_nextRead=0;_dragLevel=null;
+            if(hover==Kind.None)
+            {
+                if(_candidate!=Kind.None){_direct.ClearPending();_volume.ClearPending();}
+                _candidate=Kind.None;return;
+            }
+            if(_candidate!=hover)
+            {
+                _candidate=hover;_entered=now;
+                // Start a read at hover entry; no blocking on the UI thread.
+                if(SpotifastLocal.Eligible(state))_direct.Request(state);
+                else if(hover==Kind.Controls&&state.SelectedSource==PlayerSource.Spotify)_volume.Request(state);
+                return;
+            }
+            if(now-_entered<HoverPolicy.OpenDelayMs)return;
+            _kind=hover;_lastInside=now;_nextFrame=0;_nextRead=now+350;_dragLevel=null;
+            _openedAt=now;_animate=System.Windows.SystemParameters.ClientAreaAnimation;
+            _lastPointer=null;_lastDirect=null;_lastVolume=null;_frameDirty=true;
             float s=(float)widget.Scale;
             bool cover=_kind==Kind.Cover;
             bool hasPins=cover && _pins.Length>0 && SpotifastLocal.Eligible(state);
@@ -113,19 +140,37 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
             if(_buffer==null||_buffer.Width!=width||_buffer.Height!=height)
             { _buffer?.Dispose();_buffer=new LayerBuffer(width,height); }
             _visible=true;
-            if(!Draw(now,image)||!TaskbarNative.Raise(Handle,_place,true)){Hide();return;}
+            if(!Draw(now,image,HoverPolicy.FadeAlpha(0,_animate))||!TaskbarNative.Raise(Handle,_place,true)){Hide();return;}
+            _frameTimer.Start();
         }
         if(now>=_nextRead && !_drag && now>=_dragUntil)
         {
-            _nextRead=now+800;
+            _nextRead=now+650;
             if(SpotifastLocal.Eligible(state)) _direct.Request(state);
             else if(_kind==Kind.Controls && state.SelectedSource==PlayerSource.Spotify) _volume.Request(state);
         }
-        if(now>=_nextFrame)
+    }
+
+    private void Frame()
+    {
+        if(!_visible){_frameTimer.Stop();return;}
+        try
         {
-            _nextFrame=now+100;
-            if(!Draw(now,image))Hide();
+            long now=Environment.TickCount64;
+            bool fading=_animate&&now-_openedAt<=HoverPolicy.FadeMs+16;
+            TaskbarNative.Point? pointer=TaskbarNative.TryCursor(out var pt)&&Inside(_place,pt)?pt:null;
+            bool moved=pointer.HasValue!=_lastPointer.HasValue ||
+                (pointer.HasValue&&_lastPointer.HasValue&&(pointer.Value.X!=_lastPointer.Value.X||pointer.Value.Y!=_lastPointer.Value.Y));
+            var direct=_direct.State;var volume=_volume.State;
+            bool changed=!ReferenceEquals(_lastDirect,direct)||!ReferenceEquals(_lastVolume,volume);
+            if(!HoverPolicy.NeedsFrame(_frameDirty||changed,moved,fading,now,_nextFrame))return;
+            _lastPointer=pointer;_lastDirect=direct;_lastVolume=volume;_frameDirty=false;
+            _nextFrame=now+(_kind==Kind.Cover?100:250);
+            long start=Stopwatch.GetTimestamp();
+            if(!Draw(now,_image,HoverPolicy.FadeAlpha(now-_openedAt,_animate))){Hide();return;}
+            _frames++;_maxFrameMs=Math.Max(_maxFrameMs,Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         }
+        catch{Hide();}
     }
 
     private SpotifastSnapshot? Snapshot(long now)=>_direct.Available(_state,now);
@@ -137,7 +182,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
         return _state.SelectedSource==PlayerSource.Spotify&&volume.Pid==_state.AudioPid?volume.Level:null;
     }
 
-    private bool Draw(long now, Bitmap? image)
+    private bool Draw(long now, Bitmap? image,byte alpha=255)
     {
         if(_buffer==null)return false;
         var g=_buffer.Graphics;
@@ -244,7 +289,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
             g.DrawString(level.HasValue?$"{Math.Round(level.Value*100)}%":"—",small,level.HasValue?ink:muted,
                 new RectangleF(_slider.Right+4,3,44,29),center);
         }
-        g.ResetTransform();return _buffer.Present(Handle,_place);
+        g.ResetTransform();return _buffer.Present(Handle,_place,alpha);
     }
 
     private static string Clock(double seconds)=>TimeSpan.FromSeconds(Math.Max(0,seconds)).ToString(seconds>=3600?@"h\:mm\:ss":@"m\:ss");
@@ -309,10 +354,10 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
             long now=Environment.TickCount64;var snap=Snapshot(now);
             if(m.Msg==0x0201&&_kind==Kind.Controls&&RectangleF.Inflate(_slider,5,0).Contains(x,y)&&VolumeAvailable(now))
             {_drag=true;TaskbarNative.Capture(Handle);SetVolume(x,now);}
-            else if(m.Msg==0x0200&&_drag&&now-_lastDrag>=120)SetVolume(x,now);
+            else if(m.Msg==0x0200&&_drag)SetVolume(x,now);
             else if(m.Msg==0x0202)
             {
-                if(_drag){SetVolume(x,now);_drag=false;TaskbarNative.EndCapture();}
+                if(_drag){SetVolume(x,now,true);_drag=false;TaskbarNative.EndCapture();}
                 else if(_kind==Kind.Controls)
                 {
                     if(_repeat.Contains(x,y))
@@ -332,24 +377,30 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                             if(_pinHit[i].Contains(x,y)){_direct.Request(_state,SpotifastLocal.Action.Playlist,pin:_pins[i]);break;}
                 }
             }
+            _frameDirty=true;
             m.Result=IntPtr.Zero;return;
         }
         base.WndProc(ref m);
     }
-    private void SetVolume(float x,long now)
+    private void SetVolume(float x,long now,bool force=false)
     {
         float value=HoverPolicy.SliderFraction(x,_slider.Left,_slider.Right);
+        // Local thumb follows each mouse sample; coalesce player writes separately.
+        _dragLevel=value;_dragUntil=now+650;_frameDirty=true;
+        if(!force&&now-_lastDrag<HoverPolicy.DragCommandMs)return;
         bool sent;
         if(SpotifastLocal.Eligible(_state))sent=_direct.Request(_state,SpotifastLocal.Action.Volume,value);
         else if(_state.SelectedSource==PlayerSource.Spotify){_volume.Request(_state,value);sent=true;}
         else sent=false;
-        if(sent){_dragLevel=value;_dragUntil=now+650;_lastDrag=now;}
+        if(sent)_lastDrag=now;
     }
-    public void Hide()
+    public void Hide(bool discardReading=false)
     {
+        _frameTimer.Stop();
         if(_drag){_drag=false;TaskbarNative.EndCapture();}
-        if(_visible){TaskbarNative.Hide(Handle);_volume.ClearPending();_direct.ClearPending();}
-        _visible=false;_kind=_candidate=Kind.None;_dragLevel=null;
+        if(_visible)TaskbarNative.Hide(Handle);
+        if(_visible||_candidate!=Kind.None||discardReading){_volume.ClearPending();_direct.ClearPending(discardReading);}
+        _visible=false;_kind=_candidate=Kind.None;_dragLevel=null;_image=null;_frameDirty=false;
     }
     public void Dispose(){Hide();DestroyHandle();_buffer?.Dispose();foreach(var bitmap in _art)bitmap?.Dispose();}
 }

@@ -6,12 +6,20 @@
   <Style TargetType="Button">
     <Setter Property="Background" Value="#35354B"/><Setter Property="Foreground" Value="{StaticResource ControlText}"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="13,8"/><Setter Property="MinHeight" Value="34"/><Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="Shell" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
-        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-      </Border>
+      <Grid x:Name="Shell" RenderTransformOrigin=".5,.5"><Grid.RenderTransform><ScaleTransform x:Name="PressScale"/></Grid.RenderTransform>
+        <Border Background="{TemplateBinding Background}" CornerRadius="7"/>
+        <Border x:Name="Hover" Background="#FFFFFF" Opacity="0" CornerRadius="7" IsHitTestVisible="False"/>
+        <Border Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="Opacity" Value=".84"/></Trigger>
-        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shell" Property="Opacity" Value=".68"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To=".09" Duration="0:0:0.14"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.17"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True">
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To=".97" Duration="0:0:0.07"/><DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To=".97" Duration="0:0:0.07"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.14"/><DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.14"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Shell" Property="Opacity" Value=".38"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
@@ -54,12 +62,20 @@
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="40"/></Grid.ColumnDefinitions>
         <ContentPresenter VerticalAlignment="Center" Margin="0,0,8,0"/>
-        <Border x:Name="Track" Grid.Column="1" Width="36" Height="20" CornerRadius="10" Background="#45475A" HorizontalAlignment="Right" VerticalAlignment="Center">
-         <Ellipse x:Name="Knob" Fill="#CDD6F4" Width="14" Height="14" HorizontalAlignment="Left" Margin="3,0" VerticalAlignment="Center"/>
-        </Border>
+        <Grid Grid.Column="1" Width="36" Height="20" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Border CornerRadius="10" Background="#45475A"/>
+          <Border x:Name="Track" CornerRadius="10" Background="{StaticResource ControlAccent}" Opacity="0"/>
+          <Ellipse x:Name="Knob" Fill="#CDD6F4" Width="14" Height="14" HorizontalAlignment="Left" Margin="3,0" VerticalAlignment="Center">
+            <Ellipse.RenderTransform><TranslateTransform x:Name="KnobShift"/></Ellipse.RenderTransform>
+          </Ellipse>
+        </Grid>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="{StaticResource ControlAccent}"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="Knob" Property="Fill" Value="#1E1E2E"/></Trigger>
+        <Trigger Property="IsChecked" Value="True">
+          <Setter TargetName="Knob" Property="Fill" Value="#1E1E2E"/>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="KnobShift" Storyboard.TargetProperty="X" To="16" Duration="0:0:0.19"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Track" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.17"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="KnobShift" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.19"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Track" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.17"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".4"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>

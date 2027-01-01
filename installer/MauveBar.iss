@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.9.0"
+  #define AppVersion "0.9.1"
 #endif
 
 [Setup]
@@ -31,17 +31,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
 
 [CustomMessages]
-english.Startup=Start MauveBar when signing in (30-second delay)
-italian.Startup=Avvia MauveBar all'accesso (ritardo di 30 secondi)
 english.Launch=Launch MauveBar
 italian.Launch=Avvia MauveBar
 english.StartupFailed=Installation completed, but Windows refused to configure automatic startup. You can try again in MauveBar Settings.
 italian.StartupFailed=Installazione completata, ma Windows non ha configurato l'avvio automatico. Puoi riprovare dalle Impostazioni di MauveBar.
 english.RemoveStartupFailed=Windows refused to remove the MauveBar startup task. Check Task Scheduler for the MauveBar task for this user.
 italian.RemoveStartupFailed=Windows non ha rimosso l'attivita di avvio di MauveBar. Controlla l'Utilita di pianificazione.
-
-[Tasks]
-Name: "autostart"; Description: "{cm:Startup}"; Flags: unchecked
 
 [Files]
 Source: "..\build\MauveBar\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -53,6 +48,9 @@ Name: "{group}\MauveBar"; Filename: "{app}\MauveBar.exe"; WorkingDir: "{app}"
 Filename: "{app}\MauveBar.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  ExistingInstall: Boolean;
+
 procedure ConfigureStartup(const Enable: Boolean);
 var
   ResultCode: Integer;
@@ -82,7 +80,9 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('autostart') then
+  if CurStep = ssInstall then
+    ExistingInstall := FileExists(ExpandConstant('{app}\MauveBar.exe'));
+  if (CurStep = ssPostInstall) and not ExistingInstall then
     ConfigureStartup(True);
 end;
 

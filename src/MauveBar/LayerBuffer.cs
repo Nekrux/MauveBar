@@ -47,12 +47,12 @@ internal sealed class LayerBuffer : IDisposable
         catch { Dispose(); throw; }
     }
 
-    public bool Present(IntPtr hwnd, TaskbarNative.Placement p)
+    public bool Present(IntPtr hwnd, TaskbarNative.Placement p, byte alpha=255)
     {
         var dst = new TaskbarNative.Point(p.X, p.Y);
         var src = new TaskbarNative.Point(0, 0);
         var size = new Size { Cx = Width, Cy = Height };
-        var blend = new Blend { Alpha = 255, Format = 1 };
+        var blend = new Blend { Alpha = alpha, Format = 1 };
         Graphics.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
         return UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, _dc, ref src, 0, ref blend, 2);
     }

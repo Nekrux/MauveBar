@@ -36,6 +36,7 @@ internal sealed class SettingsWindow : Window
     private readonly Grid _host = new();
     private readonly FrameworkElement[] _pages = new FrameworkElement[4];
     private readonly Button[] _nav = new Button[4];
+    private int _selectedPage = -1;
     private static readonly Brush CardColor = MakeBrush("#28283B"), Outline = MakeBrush("#38394F");
     private static readonly string[] Styles = { "Barre", "Spettro continuo", "Dot matrix", "Forma d’onda", "Spettro speculare", "Segmenti LED", "Impulso", "Livello" };
     private static readonly string[] Descriptions = {
@@ -58,7 +59,7 @@ internal sealed class SettingsWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1,GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
         var header=new DockPanel { Margin=new Thickness(0,0,0,18) };
-        var version=Label("0.9.0",12,Palette.Muted); DockPanel.SetDock(version,Dock.Right); header.Children.Add(version);
+        var version=Label("0.9.1",12,Palette.Muted); DockPanel.SetDock(version,Dock.Right); header.Children.Add(version);
         var title=Label("MauveBar",26); title.FontWeight=FontWeights.SemiBold; header.Children.Add(title);
         root.Children.Add(header);
         var nav=new System.Windows.Controls.Primitives.UniformGrid { Rows=1, Columns=4, Margin=new Thickness(0,0,0,18) };
@@ -115,7 +116,10 @@ internal sealed class SettingsWindow : Window
         _barCount=Range(_columnsOptions,"Numero colonne",8,20,1,settings.BarCount,v=>$"{v:F0}",out _countLabel);
         _alignOptions=new StackPanel(); _vizOptions.Children.Add(_alignOptions);
         _centerBars=Check(_alignOptions,"Simmetria verticale dal centro",settings.CenterBars);
-        _mode.SelectionChanged+=(_,_)=>UpdateViz();
+        _mode.SelectionChanged+=(_,_)=>{
+            UpdateViz();
+            if(SystemParameters.ClientAreaAnimation)_preview.BeginAnimation(OpacityProperty,new DoubleAnimation(.35,1,TimeSpan.FromMilliseconds(180)){FillBehavior=FillBehavior.Stop});
+        };
         _spectrum.Checked+=(_,_)=>UpdateViz(); _spectrum.Unchecked+=(_,_)=>UpdateViz();
         _barCount.ValueChanged+=(_,_)=>UpdateViz(); _centerBars.Checked+=(_,_)=>UpdateViz(); _centerBars.Unchecked+=(_,_)=>UpdateViz();
         _vizHeight.ValueChanged+=(_,_)=>UpdateViz(); _vizWidth.ValueChanged+=(_,_)=>UpdateViz();
@@ -140,6 +144,31 @@ internal sealed class SettingsWindow : Window
             try { StartupTask.Configure(enabled.IsChecked==true,StartupPolicy.Delays[Math.Max(0,delay.SelectedIndex)]); startupText.Text=StartupDescription(StartupTask.Inspect()); }
             catch(Exception ex){startupText.Text=$"Avvio automatico non modificato: {ex.Message}";}
         },new Thickness(0,12,0,7))); startupCard.Children.Add(startupText);
+        var updates=Card(sl,"Aggiornamenti");
+        var updateVersion=Label("Versione installata · "+UpdateService.Current,12,Palette.Muted);
+        updates.Children.Add(updateVersion);
+        var updateText=Label("Verifica manualmente le nuove release su GitHub.",12,Palette.Muted);
+        var updateCheck=new Button{Content="Verifica aggiornamenti",Margin=new Thickness(0,10,0,8)};
+        var updateOpen=new Button{Content="Apri la release",Visibility=Visibility.Collapsed,Margin=new Thickness(0,8,0,0)};
+        Version? available=null;
+        updateCheck.Click+=async (_,_)=>{
+            updateCheck.IsEnabled=false; updateOpen.Visibility=Visibility.Collapsed; updateText.Text="Verifica in corso…";
+            try {
+                available=await UpdateService.CheckAsync(_closing.Token);
+                if(_closing.IsCancellationRequested)return;
+                bool newer=available.CompareTo(UpdateService.Current)>0;
+                updateText.Text=newer?$"Disponibile la versione {available}.":"MauveBar è aggiornato.";
+                updateOpen.Visibility=newer?Visibility.Visible:Visibility.Collapsed;
+            }
+            catch(Exception ex){if(!_closing.IsCancellationRequested)updateText.Text=ex is System.Net.Http.HttpRequestException h&&h.StatusCode.HasValue?$"Verifica non riuscita (HTTP {(int)h.StatusCode.Value}).":"Verifica non riuscita. Riprova più tardi.";}
+            finally{if(!_closing.IsCancellationRequested)updateCheck.IsEnabled=true;}
+        };
+        updateOpen.Click+=(_,_)=>{
+            if(available==null)return;
+            try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(UpdatePolicy.ReleaseUrl(available)){UseShellExecute=true});}
+            catch{updateText.Text="Impossibile aprire il browser.";}
+        };
+        updates.Children.Add(updateCheck);updates.Children.Add(updateText);updates.Children.Add(updateOpen);
         var diagnostics=Card(sr,"Diagnostica locale");
         _diagnostics=new TextBox { IsReadOnly=true, AcceptsReturn=true, TextWrapping=TextWrapping.Wrap, Height=330, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, FontSize=12 };
         diagnostics.Children.Add(_diagnostics);
@@ -169,16 +198,22 @@ internal sealed class SettingsWindow : Window
 
     private void SelectPage(int selected)
     {
+        if(_selectedPage==selected)return;
+        int previous=_selectedPage;_selectedPage=selected;
         for(int i=0;i<4;i++)
         {
             _pages[i].Visibility=i==selected?Visibility.Visible:Visibility.Collapsed;
             _nav[i].Background=i==selected?Palette.Accent:Palette.Surface;
             _nav[i].Foreground=i==selected?Palette.Base:Palette.Text;
         }
-        var target=_pages[selected]; var duration=TimeSpan.FromMilliseconds(145);
+        var target=_pages[selected]; var duration=TimeSpan.FromMilliseconds(220);
         var transform=new TranslateTransform(); target.RenderTransform=transform;
-        target.BeginAnimation(OpacityProperty,new DoubleAnimation(.55,1,duration){FillBehavior=FillBehavior.Stop});
-        transform.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(5,0,duration){FillBehavior=FillBehavior.Stop});
+        var ease=new CubicEase{EasingMode=EasingMode.EaseOut};
+        if(SystemParameters.ClientAreaAnimation&&previous>=0)
+        {
+            target.BeginAnimation(OpacityProperty,new DoubleAnimation(.32,1,duration){FillBehavior=FillBehavior.Stop,EasingFunction=ease});
+            transform.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(selected>previous?16:-16,0,duration){FillBehavior=FillBehavior.Stop,EasingFunction=ease});
+        }
         _timer.Stop(); if(selected==3){RefreshDiagnostic(); _timer.Start();}
     }
 
@@ -233,10 +268,10 @@ internal sealed class SettingsWindow : Window
             var result=await PlaylistCoverService.FetchAsync(link,_closing.Token);
             if(_closing.IsCancellationRequested || revision!=_pinRevision[i])return;
             if(_pinTitles[i].Text==title && (string.IsNullOrWhiteSpace(title)||title=="Playlist") && result.Title.Length>0) _pinTitles[i].Text=result.Title;
-            if(result.Art!=null){_pinArt[i]=result.Art;UpdatePinImage(i);_pinStatus[i].Text="Miniatura recuperata. Premi Applica.";}
-            else _pinStatus[i].Text="Spotify non ha restituito una miniatura; puoi scegliere un file.";
+            if(result.Art!=null){_pinArt[i]=result.Art;UpdatePinImage(i);_pinStatus[i].Text=result.Status+" Premi Applica.";}
+            else _pinStatus[i].Text=result.Status;
         }
-        catch(Exception){if(!_closing.IsCancellationRequested&&revision==_pinRevision[i]) _pinStatus[i].Text="Miniatura non disponibile. Controlla il link o scegli un file.";}
+        catch(Exception ex){if(!_closing.IsCancellationRequested&&revision==_pinRevision[i]) _pinStatus[i].Text=ex is OperationCanceledException?"Tempo esaurito. Riprova o scegli un file.":"Miniatura non disponibile. Controlla il link o scegli un file.";}
         finally{if(!_closing.IsCancellationRequested){_pinFetch[i].IsEnabled=true;if(revision!=_pinRevision[i])_pinStatus[i].Text="";}}
     }
 
@@ -295,6 +330,7 @@ internal sealed class SettingsWindow : Window
                 ShowBaseline=_showBaseline.IsChecked==true,VisualizerWidth=(int)_vizWidth.Value,VisualizerHeight=(int)_vizHeight.Value
             });
             _feedback.Text="Impostazioni applicate.";
+            if(SystemParameters.ClientAreaAnimation)_feedback.BeginAnimation(OpacityProperty,new DoubleAnimation(.25,1,TimeSpan.FromMilliseconds(200)){FillBehavior=FillBehavior.Stop});
         }catch(Exception ex){_feedback.Text=$"Impossibile salvare: {ex.Message}";}
     }
     private static string StartupDescription(StartupTask.Status status)
