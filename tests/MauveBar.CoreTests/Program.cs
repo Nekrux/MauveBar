@@ -138,4 +138,27 @@ Check(SourceRules.VolumePids(processes,200,PlayerSource.Spotify,AudioRoute.Auto)
 Check(SourceRules.VolumePids(processes,301,PlayerSource.Spotifast,AudioRoute.Auto).SetEquals(new[]{301}), "Volume limited to selected Soloist");
 Check(SourceRules.VolumePids(processes,500,PlayerSource.Spotifast,AudioRoute.Auto).Count == 0, "Never adjust Firefox volume");
 Check(SourceRules.VolumePids(processes,300,PlayerSource.Spotifast,AudioRoute.Auto).Count == 0, "Stale route cannot adjust volume");
+var snap=SpotifastSnapshot.Parse("spotifast:now playing\tSong\tArtist\tAlbum\t60000\t180000\t70\ton\tcontext");
+Check(snap is {Volume:70,Shuffle:true,Repeat:RepeatMode.List,DurationMs:180000}, "Local snapshot parser");
+Check(snap!.SeekVerb(.5)=="seek-to 90000", "Direct seek milliseconds");
+Check(SpotifastSnapshot.RepeatVerb(HoverPolicy.NextRepeat(snap.Repeat))=="repeat-set track","Direct repeat list to track");
+Check(SpotifastSnapshot.ShuffleVerb(false)=="shuffle-set off" && SpotifastSnapshot.VolumeVerb(.73f)=="volume-set 73","Direct volume/shuffle verbs");
+Check(SpotifastSnapshot.Parse("spotifast:now stopped")==null,"No fake state when stopped");
+Check(SpotifastSnapshot.Parse("spotifast:now playing\tSong\tArtist\tAlbum\t60\t180\t101\ton\toff")==null,"Invalid player volume rejected");
+Check(SpotifastSnapshot.Parse("other:now playing\tSong\tArtist\tAlbum\t60\t180\t70\ton\toff")==null,"Reject wrong reply prefix");
+const string playlistId="0123456789ABCDEFGHIJKL";
+Check(PinnedPlaylist.PlaylistUri("https://open.spotify.com/playlist/"+playlistId+"?si=example")=="spotify:playlist:"+playlistId,"Normalize Spotify share link");
+Check(PinnedPlaylist.PlaylistUri("spotify:playlist:"+playlistId)=="spotify:playlist:"+playlistId,"Normalize playlist URI");
+Check(PinnedPlaylist.PlaylistUri("https://evil.example/playlist/"+playlistId)==null,"Reject unrelated playlist host");
+Check(PinnedPlaylist.PlaylistUri("spotify:track:"+playlistId)==null,"Reject track URI in playlist pin");
+Check(PinnedPlaylist.PlaylistUri("spotify:playlist:"+playlistId+"\nrepeat")==null,"Reject injected command");
+Check(PinnedPlaylist.Normalize(new[]{new PinnedPlaylist(" One ","spotify:playlist:"+playlistId,"",false),
+    new PinnedPlaylist("duplicate","spotify:playlist:"+playlistId,"",true)}).Length==1,"Deduplicate pins");
+var wave=new float[Spectrum.WavePoints];
+spectrum.Reset();
+for(int i=0;i<Spectrum.Size;i++) spectrum.Push(Math.Sin(2*Math.PI*440*i/44100));
+spectrum.Calculate();spectrum.CopyWaveTo(wave);
+Check(wave.Any(x=>x>.5f)&&wave.Any(x=>x<-.5f),"Real signed waveform samples");
+spectrum.ClearPublished();spectrum.CopyWaveTo(wave);
+Check(wave.All(x=>x==0),"Clear waveform on suspension");
 Console.WriteLine($"{passed} checks passed.");

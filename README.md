@@ -10,13 +10,17 @@
 
 - Titolo, artista, copertina e anello di avanzamento del brano.
 - Controlli precedente, play/pausa e successivo.
-- Popup al passaggio del mouse: volume del player (mixer Windows), repeat, shuffle e avanzamento cliccabile sulla copertina. Seek, repeat e shuffle dipendono dalle capacità esposte dalla sessione multimediale.
-- Visualizzatore audio in tempo reale con barre configurabili.
+- Popup allineati ai controlli: repeat, shuffle, volume e avanzamento cliccabile sulla copertina.
+- Per Spotifast compatibile: volume interno, seek, repeat, shuffle e fino a quattro playlist pinnate tramite il suo canale locale ufficiale.
+- Playlist configurabili con link Spotify, titolo, miniatura locale e modalità di riproduzione.
+- Visualizzatore audio in tempo reale: barre arrotondate, spettro continuo, dot matrix e forma d’onda.
 - Posizionamento automatico accanto alle icone centrali, o manuale.
 - Sospensione del rendering a schermo intero, per non sovrapporsi ai giochi.
 - Avvio automatico opzionale, anche ritardato.
 
-MauveBar è dedicato a **Spotifast, Spotify e Soloist**. Metadati e comandi provengono dalla sessione multimediale Windows selezionata; l'audio è limitato al processo del player, non al mix di sistema.
+MauveBar è dedicato a **Spotifast, Spotify e Soloist**. Metadati e controlli principali provengono dalla sessione multimediale Windows selezionata; l'audio è limitato al processo del player, non al mix di sistema. Il canale locale di Spotifast è usato solo mentre un popup è aperto; se non disponibile, seek/repeat/shuffle dipendono dal supporto Windows e il volume interno e le playlist restano disabilitati. Per Spotify desktop, il volume riguarda esclusivamente il mixer del player in Windows.
+
+Per pinnare una playlist: **Impostazioni → Playlist pinnate**, incolla il link o URI, inserisci il titolo e, facoltativamente, scegli una miniatura dal disco. Attiva la modalità casuale se desiderata; l'ordine del primo brano è deciso dal player.
 
 ## Download e installazione
 
@@ -38,7 +42,7 @@ Chiudi MauveBar prima di aggiornare. L'installer offre l'avvio automatico come s
 
 ## Privacy e sicurezza
 
-Niente telemetria, login, API Spotify, driver, servizi residenti, hook di tastiera o iniezioni. L'avvio automatico crea una sola attività visibile per l'utente corrente, solo su richiesta. Impostazioni e diagnostica rimangono locali; nessun audio viene registrato o salvato.
+Niente telemetria, login, API Spotify, driver, servizi residenti, hook di tastiera o iniezioni. L’unico collegamento di rete è il canale di controllo privato di Spotifast sul loopback (127.0.0.1): MauveBar verifica il processo proprietario della porta, non accede alle credenziali Spotify e non registra il token temporaneo d’istanza. Nessun servizio in ascolto e nessun collegamento Internet. L'avvio automatico crea una sola attività visibile per l'utente corrente, solo su richiesta. Impostazioni e diagnostica rimangono locali; nessun audio viene registrato o salvato.
 
 I binari non sono firmati digitalmente. Il sorgente è disponibile e ogni release passa attraverso la pipeline di compilazione e test di GitHub Actions. Non disattivare le protezioni di Windows. Le verifiche di comportamento su desktop e in gioco rimangono necessarie.
 

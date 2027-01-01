@@ -6,6 +6,7 @@ namespace MauveBar;
 internal sealed class Spectrum
 {
     public const int Bands = 20;
+    public const int WavePoints = 64;
     internal const int Size = 2048;
     private const int SampleRate = 44100;
     private readonly double[] _ring = new double[Size];
@@ -18,6 +19,7 @@ internal sealed class Spectrum
     private readonly int[] _edges = new int[Bands + 1];
     private readonly float[] _published = new float[Bands];
     private readonly float[] _next = new float[Bands];
+    private readonly float[] _wavePublished = new float[WavePoints], _waveNext = new float[WavePoints];
     private readonly object _gate = new();
     private int _write, _filled;
 
@@ -81,7 +83,15 @@ internal sealed class Spectrum
             double decibels = 20 * Math.Log10(Math.Max(0.000001, amplitude));
             _next[b] = (float)Math.Clamp((decibels + 60) / 55, 0, 1);
         }
-        lock (_gate) Array.Copy(_next, _published, Bands);
+        // Preserve the signed peak for each small block of actual PCM. No synthetic motion.
+        for (int i=0;i<WavePoints;i++)
+        {
+            double peak=0;
+            for (int j=i*Size/WavePoints;j<(i+1)*Size/WavePoints;j++)
+            { double sample=_ring[(_write+j)&(Size-1)]; if (Math.Abs(sample)>Math.Abs(peak)) peak=sample; }
+            _waveNext[i]=(float)peak;
+        }
+        lock (_gate) { Array.Copy(_next, _published, Bands); Array.Copy(_waveNext,_wavePublished,WavePoints); }
     }
 
     public void CopyTo(float[] destination)
@@ -90,9 +100,15 @@ internal sealed class Spectrum
         lock (_gate) Array.Copy(_published, destination, Bands);
     }
 
+    public void CopyWaveTo(float[] destination)
+    {
+        if (destination.Length != WavePoints) throw new ArgumentException("Unexpected waveform point count.");
+        lock (_gate) Array.Copy(_wavePublished,destination,WavePoints);
+    }
+
     public void ClearPublished()
     {
-        lock (_gate) Array.Clear(_published);
+        lock (_gate) { Array.Clear(_published); Array.Clear(_wavePublished); }
     }
 
     public void Reset()

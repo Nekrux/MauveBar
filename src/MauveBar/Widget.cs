@@ -54,7 +54,10 @@ internal sealed class Widget : IDisposable
     private readonly RectangleF[] _buttons = new RectangleF[3];
     private Settings _settings;
     private AdvancedPopup? _popup;
-    private RectangleF _coverHit, _controlsHit;
+    private RectangleF _coverHit, _controlsHit, _visualizerHit;
+    private readonly float[] _wave = new float[Spectrum.WavePoints];
+    private readonly PointF[] _waveLine = new PointF[Spectrum.WavePoints], _spectrumLine = new PointF[Spectrum.Bands];
+    private bool _shellTransition, _waveWasActive;
     private TaskbarNative.Rect _screen;
     private bool _shellForeground;
     private int _orderRepairs;
@@ -100,7 +103,7 @@ internal sealed class Widget : IDisposable
     public void ApplySettings(Settings settings)
     {
         bool reanchor = settings.AutoPosition && !_settings.AutoPosition;
-        _popup?.Hide(); _settings = settings; _dirty = true; _nextPlacement = 0;
+        _popup?.Hide(); _popup?.Configure(settings.Playlists); _settings = settings; _dirty = true; _nextPlacement = 0;
         if (reanchor) RequestAnchor();
         Tick();
     }
@@ -222,12 +225,14 @@ internal sealed class Widget : IDisposable
         }
         _visible = true; _hiddenSince = -1;
         if (first) _dirty = true;
-        if (first || geometryChanged || wrongOrder)
+        if (first || geometryChanged || wrongOrder || _shellTransition)
         {
             // If we already have a surface, show it immediately and refresh in this tick.
             // Only a genuinely new/moved surface needs to be drawn before first show.
-            if (_buffer == null || geometryChanged) Render(state, now, p);
-            if (!TaskbarNative.Raise(_window.Handle, p, first || wrongOrder))
+            if (_buffer == null || geometryChanged || first || wrongOrder || _shellTransition) Render(state, now, p);
+            bool force = first || wrongOrder || _shellTransition;
+            _shellTransition = false;
+            if (!TaskbarNative.Raise(_window.Handle, p, force))
             {
                 _visible = false;
                 PlacementStatus = "Riattivazione non riuscita; riprovo"; return;
@@ -275,7 +280,9 @@ internal sealed class Widget : IDisposable
             if (changedForeground)
             {
                 _foregroundChangedAt = now;
+                bool wasShell = _shellForeground;
                 _shellForeground = TaskbarNative.IsShellForeground(foreground);
+                _shellTransition = wasShell || _shellForeground;
                 _popup?.Hide();
             }
             _foreground = foreground;
@@ -330,6 +337,12 @@ internal sealed class Widget : IDisposable
                     { _levels[i] = next; _dirty = true; }
                 }
             }
+            if (_settings.Visualizer && _settings.VisualizerMode == VisualizerStyle.Waveform)
+            {
+                if (audioWanted && _audio.CapturedPid == state.AudioPid) _spectrum.CopyWaveTo(_wave); else Array.Clear(_wave);
+                if (_spectrumPeak > .01f || _waveWasActive) _dirty = true;
+                _waveWasActive = _spectrumPeak > .01f;
+            }
             bool playing = _playbackDisplay.Resolve(state.Playing, state.HasSession, _spectrumPeak > .12f,
                 _media.CommandRejected, now);
             if (playing != _displayPlaying) { _displayPlaying = playing; _dirty = true; }
@@ -354,8 +367,9 @@ internal sealed class Widget : IDisposable
             else if (_controlsHit.Contains(x,y) && (state.HasSession || state.AudioPid > 0))
             { hover = AdvancedPopup.Kind.Controls; anchor = _controlsHit; }
         }
-        if (_popup == null && hover != AdvancedPopup.Kind.None) _popup = new AdvancedPopup(_media);
-        _popup?.Update(now,p,_screen,hover,anchor,cursor,state,_cover);
+        if (_popup == null && hover != AdvancedPopup.Kind.None)
+        { _popup = new AdvancedPopup(_media); _popup.Configure(_settings.Playlists); }
+        _popup?.Update(now,p,_screen,hover,anchor,_buttons,_visualizerHit,cursor,state,_cover);
     }
 
     private static Bitmap ConvertImage(BitmapSource source)
@@ -431,9 +445,10 @@ internal sealed class Widget : IDisposable
             if (_lastFraction >= .999) g.DrawEllipse(pen, ring);
             else g.DrawArc(pen, ring, -90, (float)(_lastFraction * 360));
         }
-        float barsWidth = _settings.Visualizer ? 72*s : 0;
+        float barsWidth = _settings.Visualizer ? Math.Min(132*s,Math.Max(84*s,width-150*s)) : 0;
         float buttonWidth = 29*s, buttonHeight = Math.Min(height, 34*s);
         float controlsLeft = width - barsWidth - 3*buttonWidth - 7*s;
+        _visualizerHit = _settings.Visualizer ? new RectangleF(width-barsWidth-2*s, (height-buttonHeight)/2, barsWidth, buttonHeight) : RectangleF.Empty;
         _controlsHit = new RectangleF(controlsLeft, (height-buttonHeight)/2, width-controlsLeft, buttonHeight);
         using (var hit = new SolidBrush(Color.FromArgb(1,0,0,0))) g.FillRectangle(hit, _controlsHit);
         float textLeft = ring.Right + 8*s, textWidth = Math.Max(1, controlsLeft - textLeft - 5*s);
@@ -454,7 +469,7 @@ internal sealed class Widget : IDisposable
                 ? Color.FromArgb(95, 203, 166, 247) : Color.FromArgb(1, 0, 0, 0));
             g.FillRectangle(hit, r);
             using var glyph = new SolidBrush(enabled ? white : Color.FromArgb(85, white));
-            float cx = r.Left+r.Width/2, cy=r.Top+r.Height/2, d=6.5f*s;
+            float cx = r.Left+r.Width/2, cy=r.Top+r.Height/2, d=7.5f*s;
             if (i == 1 && _displayPlaying)
             {
                 g.FillRectangle(glyph, cx-4.8f*s, cy-d, 3.2f*s, 2*d);
@@ -471,27 +486,65 @@ internal sealed class Widget : IDisposable
                 if (i==2) g.FillRectangle(glyph,cx+d-.4f*s,cy-d,2*s,2*d);
             }
         }
-        if (_settings.Visualizer)
-        {
-            int count = Math.Clamp(_settings.BarCount, 8, Spectrum.Bands);
-            float x0 = width-barsWidth-2*s, slot=barsWidth/count, maxH=Math.Min(23*s,height-8*s);
-            using var idle = new SolidBrush(Color.FromArgb(85, 203, 166, 247));
-            for (int i=0;i<count;i++)
-            {
-                int firstBand=i*Spectrum.Bands/count, endBand=(i+1)*Spectrum.Bands/count;
-                float level=0;
-                for(int band=firstBand;band<endBand;band++) level=Math.Max(level,_levels[band]);
-                if (level <= .025f && !_settings.ShowBaseline) continue;
-                float h = Math.Max(1.3f*s, maxH*level);
-                float y = _settings.CenterBars ? (height-h)/2 : (height+maxH)/2-h;
-                g.FillRectangle(level>.025f?mauve:idle, x0+i*slot, y, Math.Max(1,slot-1.6f*s), h);
-            }
-        }
+        if (_settings.Visualizer) DrawVisualizer(g, _visualizerHit, height, s, mauve, accent);
         if (_buffer.Present(_window.Handle,p)) { _dirty = false; _presentedFrames++; RenderStatus = "Layered HWND · frame aggiornato"; }
         else { int err = Marshal.GetLastPInvokeError(); _dirty = true; _failedFrames++; RenderStatus = $"UpdateLayeredWindow: errore {err}"; }
         _lastFrameMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         _peakFrameMs = Math.Max(_peakFrameMs, _lastFrameMs);
         _frames++;
+    }
+
+    private void DrawVisualizer(Graphics g, RectangleF area, float height, float s, Brush accent, Color color)
+    {
+        float maxH=Math.Min(32*s,height-6*s), cy=height/2, bottom=cy+maxH/2;
+        using var idle = new SolidBrush(Color.FromArgb(85,color));
+        using var line = new Pen(color,1.9f*s) { StartCap=LineCap.Round, EndCap=LineCap.Round, LineJoin=LineJoin.Round };
+        if (_settings.VisualizerMode == VisualizerStyle.Waveform)
+        {
+            if (_spectrumPeak <= .01f)
+            {
+                if (_settings.ShowBaseline) { using var dim=new Pen(Color.FromArgb(85,color),1.2f*s); g.DrawLine(dim,area.Left,cy,area.Right,cy); }
+                return;
+            }
+            for(int i=0;i<_wave.Length;i++)
+                _waveLine[i]=new PointF(area.Left+i*area.Width/(_wave.Length-1),cy-Math.Clamp(_wave[i]*(float)_settings.Sensitivity,-1,1)*maxH/2);
+            g.DrawLines(line,_waveLine); return;
+        }
+        if (_settings.VisualizerMode == VisualizerStyle.Spectrum)
+        {
+            if (_spectrumPeak <= .01f && !_settings.ShowBaseline) return;
+            using var curvePen=new Pen(_spectrumPeak>.01f ? color : Color.FromArgb(85,color),1.9f*s)
+                { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round };
+            for(int i=0;i<_levels.Length;i++)
+                _spectrumLine[i]=new PointF(area.Left+i*area.Width/(_levels.Length-1),bottom-Math.Max(.02f,_levels[i])*maxH);
+            g.DrawLines(curvePen,_spectrumLine); return;
+        }
+        int count=Math.Clamp(_settings.BarCount,8,Spectrum.Bands);
+        float slot=area.Width/count;
+        for(int i=0;i<count;i++)
+        {
+            int first=i*Spectrum.Bands/count,end=(i+1)*Spectrum.Bands/count; float level=0;
+            for(int band=first;band<end;band++) level=Math.Max(level,_levels[band]);
+            if (level<=.025f && !_settings.ShowBaseline) continue;
+            float cx=area.Left+(i+.5f)*slot;
+            if (_settings.VisualizerMode == VisualizerStyle.Dots)
+            {
+                int dots=(int)Math.Round(level*4);
+                float r=Math.Min(1.7f*s,slot*.28f), gap=maxH/9;
+                for(int j=-dots;j<=dots;j++)
+                    g.FillEllipse(level>.025f?accent:idle,cx-r,cy+j*gap-r,r*2,r*2);
+                continue;
+            }
+            float thickness=Math.Max(1.2f*s,slot-2*s), h=Math.Max(thickness,maxH*level);
+            float y=_settings.CenterBars ? cy-h/2 : bottom-h;
+            // Rect + two circles avoids a path allocation per bar.
+            Brush brush=level>.025f?accent:idle;
+            float radius=thickness/2;
+            if(h<=thickness+.01f) g.FillEllipse(brush,cx-radius,y,thickness,h);
+            else { g.FillRectangle(brush,cx-radius,y+radius,thickness,h-thickness);
+                g.FillEllipse(brush,cx-radius,y,thickness,thickness);
+                g.FillEllipse(brush,cx-radius,y+h-thickness,thickness,thickness); }
+        }
     }
 
     private void Click(int x, int y)

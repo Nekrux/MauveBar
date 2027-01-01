@@ -143,7 +143,7 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.7.0 · Windows {Environment.OSVersion.Version}
+MauveBar 0.8.0 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}
@@ -157,6 +157,7 @@ Seek supportato: {state.SeekEnabled}
 Repeat supportato: {state.RepeatEnabled} | stato: {state.Repeat?.ToString() ?? "non fornito"}
 Shuffle supportato: {state.ShuffleEnabled} | stato: {state.Shuffle?.ToString() ?? "non fornito"}
 Popup: {_widget?.ExtrasStatus}
+Visualizzatore: {_settings.VisualizerMode} | Playlist pinnate: {_settings.Playlists.Length}
 PID richiesto: {state.AudioPid}
 PID chiesto al catturatore: {_audio?.DesiredPid}
 PID acquisito: {_audio?.CapturedPid}
@@ -200,7 +201,10 @@ ID delle sessioni Windows (nessun titolo/brano):
 
 internal sealed class SettingsWindow : Window
 {
-    private readonly ComboBox _source, _route, _anchor;
+    private readonly ComboBox _source, _route, _anchor, _visualizerMode;
+    private readonly TextBox[] _pinTitles = new TextBox[4], _pinLinks = new TextBox[4];
+    private readonly CheckBox[] _pinShuffle = new CheckBox[4];
+    private readonly string[] _pinArt = new string[4];
     private readonly TextBox _offset, _width, _exactId;
     private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen, _autoPosition, _centerBars, _showBaseline;
     private readonly Slider _sensitivity, _opacity, _coverSize, _barCount;
@@ -289,6 +293,7 @@ internal sealed class SettingsWindow : Window
         _hideFullscreen = Check(root, "Sospendi il rendering quando un'app è a schermo intero", settings.HideInFullscreen);
         Section(root, "Visualizzatore");
         _spectrum = Check(root, "Visualizzatore audio", settings.Visualizer);
+        _visualizerMode = Combo(root, "Stile visualizzatore", new[] { "Barre", "Spettro continuo", "Dot matrix", "Forma d’onda" }, (int)settings.VisualizerMode);
         var countLabel = Palette.TextLine($"Numero di barre: {settings.BarCount}", 12, Palette.Muted);
         countLabel.Margin = new Thickness(0, 8, 0, 0);
         root.Children.Add(countLabel);
@@ -303,6 +308,47 @@ internal sealed class SettingsWindow : Window
         _sensitivity = new Slider { Minimum = .5, Maximum = 2, Value = settings.Sensitivity, TickFrequency = .1, IsSnapToTickEnabled = true, Margin = new Thickness(0, 3, 0, 6) };
         _sensitivity.ValueChanged += (_, _) => _gainLabel.Text = $"Sensibilità delle barre: {_sensitivity.Value:F1}×";
         root.Children.Add(_sensitivity);
+        Section(root, "Playlist pinnate");
+        var hint = Palette.TextLine("Fino a quattro playlist Spotifast, nell’ordine qui sotto. Titolo e immagine sono locali; nessun login aggiuntivo.", 11, Palette.Muted);
+        hint.TextWrapping = TextWrapping.Wrap; root.Children.Add(hint);
+        for (int i=0;i<4;i++)
+        {
+            int index=i;
+            var pin = i<settings.Playlists.Length ? settings.Playlists[i] : null;
+            var expander = new Expander { Header = $"Playlist {i+1}",
+                Foreground=Palette.Text, Margin=new Thickness(0,5,0,4), IsExpanded=false };
+            var fields = new StackPanel { Margin=new Thickness(8,5,0,5) };
+            _pinTitles[i]=Field(fields,"Titolo",pin?.Title ?? ""); _pinTitles[i].MaxLength=80;
+            _pinLinks[i]=Field(fields,"Link Spotify o URI playlist",pin?.Uri ?? ""); _pinLinks[i].MaxLength=300;
+            _pinShuffle[i]=Check(fields,"Riproduzione casuale",pin?.Shuffle ?? false);
+            _pinArt[i]=pin?.Thumbnail ?? "";
+            var buttons = new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(0,6,0,4) };
+            var art = new Button { Content = "Scegli / cambia miniatura", Padding=new Thickness(8,4,8,4) };
+            var clear=new Button { Content="Rimuovi", Padding=new Thickness(8,4,8,4), Margin=new Thickness(5,0,0,0) };
+            art.Click += (_,_) =>
+            {
+                var dialog=new Microsoft.Win32.OpenFileDialog { Filter="Immagini|*.png;*.jpg;*.jpeg;*.bmp;*.webp", Multiselect=false };
+                if (dialog.ShowDialog(this)!=true) return;
+                try
+                {
+                    _pinArt[index]=ReadThumbnail(dialog.FileName);
+                    art.Content="Scegli / cambia miniatura";
+                    _feedback.Text="Miniatura pronta. Premi Applica.";
+                }
+                catch { _feedback.Text="Immagine non valida o non supportata (max 10 MB)."; }
+            };
+            clear.Click += (_,_) => { _pinArt[index]=""; art.Content="Scegli / cambia miniatura"; };
+            buttons.Children.Add(art); buttons.Children.Add(clear); fields.Children.Add(buttons);
+            var order=new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(0,0,0,4) };
+            var up=new Button { Content="↑ Sposta", IsEnabled=i>0, Padding=new Thickness(8,4,8,4) };
+            var down=new Button { Content="↓ Sposta", IsEnabled=i<3, Padding=new Thickness(8,4,8,4), Margin=new Thickness(5,0,0,0) };
+            up.Click+=(_,_)=>SwapPins(index,index-1);
+            down.Click+=(_,_)=>SwapPins(index,index+1);
+            order.Children.Add(up); order.Children.Add(down); fields.Children.Add(order);
+            var remove=new Button { Content="Svuota playlist", HorizontalAlignment=HorizontalAlignment.Left, Padding=new Thickness(8,4,8,4) };
+            remove.Click += (_,_) => { _pinTitles[index].Text=""; _pinLinks[index].Text=""; _pinArt[index]=""; _pinShuffle[index].IsChecked=false; art.Content="Scegli / cambia miniatura"; };
+            fields.Children.Add(remove); expander.Content=fields; root.Children.Add(expander);
+        }
         var applyButton = new Button { Content = "Applica", Padding = new Thickness(14, 7, 14, 7), Background = Palette.Accent, Foreground = Palette.Base, BorderThickness = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 10, 0, 4) };
         applyButton.Click += (_, _) => ApplySettings(); root.Children.Add(applyButton);
         _feedback = Palette.TextLine("", 11, Palette.Accent); root.Children.Add(_feedback);
@@ -345,6 +391,14 @@ internal sealed class SettingsWindow : Window
             _feedback.Text = "Distanza 0–3000; larghezza 240–560.";
             return;
         }
+        var pins = new System.Collections.Generic.List<PinnedPlaylist>();
+        for (int i=0;i<4;i++)
+        {
+            if (string.IsNullOrWhiteSpace(_pinLinks[i].Text)) continue;
+            var uri=PinnedPlaylist.PlaylistUri(_pinLinks[i].Text);
+            if (uri == null) { _feedback.Text=$"Link playlist {i+1} non valido."; return; }
+            pins.Add(new PinnedPlaylist(_pinTitles[i].Text,uri,_pinArt[i],_pinShuffle[i].IsChecked==true));
+        }
         try
         {
             _apply(new Settings
@@ -352,7 +406,7 @@ internal sealed class SettingsWindow : Window
                 Source = (PlayerSource)_source.SelectedIndex, Route = (AudioRoute)_route.SelectedIndex, ExactSessionId = _exactId.Text,
                 Anchor = (BarAnchor)_anchor.SelectedIndex, Offset = offset, Width = width,
                 AutoPosition = _autoPosition.IsChecked == true, SurfaceOpacity = _opacity.Value,
-                Visualizer = _spectrum.IsChecked == true, HideWhenNoSource = _hideIdle.IsChecked == true,
+                Visualizer = _spectrum.IsChecked == true, VisualizerMode=(VisualizerStyle)_visualizerMode.SelectedIndex, Playlists=pins.ToArray(), HideWhenNoSource = _hideIdle.IsChecked == true,
                 HideInFullscreen = _hideFullscreen.IsChecked == true, Sensitivity = _sensitivity.Value,
                 CoverSize = (int)Math.Round(_coverSize.Value), BarCount = (int)Math.Round(_barCount.Value),
                 CenterBars = _centerBars.IsChecked == true, ShowBaseline = _showBaseline.IsChecked == true
@@ -360,6 +414,31 @@ internal sealed class SettingsWindow : Window
             _feedback.Text = "Impostazioni applicate.";
         }
         catch (Exception ex) { _feedback.Text = $"Impossibile salvare: {ex.Message}"; }
+    }
+
+    private void SwapPins(int a,int b)
+    {
+        if(a<0||b<0||a>=4||b>=4)return;
+        (_pinTitles[a].Text,_pinTitles[b].Text)=(_pinTitles[b].Text,_pinTitles[a].Text);
+        (_pinLinks[a].Text,_pinLinks[b].Text)=(_pinLinks[b].Text,_pinLinks[a].Text);
+        (_pinShuffle[a].IsChecked,_pinShuffle[b].IsChecked)=(_pinShuffle[b].IsChecked,_pinShuffle[a].IsChecked);
+        (_pinArt[a],_pinArt[b])=(_pinArt[b],_pinArt[a]);
+        _feedback.Text="Ordine aggiornato. Premi Applica.";
+    }
+
+    private static string ReadThumbnail(string path)
+    {
+        if (new System.IO.FileInfo(path).Length > 10*1024*1024) throw new InvalidOperationException();
+        using var file = System.IO.File.OpenRead(path);
+        var image = new System.Windows.Media.Imaging.BitmapImage();
+        image.BeginInit(); image.CacheOption=System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+        image.DecodePixelWidth=96; image.StreamSource=file; image.EndInit(); image.Freeze();
+        if (image.PixelHeight > 384 || image.PixelWidth > 96) throw new InvalidOperationException();
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using var output=new System.IO.MemoryStream(); encoder.Save(output);
+        if (output.Length>49152) throw new InvalidOperationException();
+        return Convert.ToBase64String(output.ToArray());
     }
 
     private static string StartupDescription(StartupTask.Status status)

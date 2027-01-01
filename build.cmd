@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo === MauveBar 0.7.0 - build locale Windows x64 ===
+echo === MauveBar 0.8.0 - build locale Windows x64 ===
 where dotnet >nul 2>nul
 if errorlevel 1 goto missing
 dotnet --version

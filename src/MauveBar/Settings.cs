@@ -17,6 +17,8 @@ internal sealed record Settings
     public bool AutoPosition { get; init; } = true;
     public double SurfaceOpacity { get; init; } = 0;
     public bool Visualizer { get; init; } = true;
+    public VisualizerStyle VisualizerMode { get; init; } = VisualizerStyle.Bars;
+    public PinnedPlaylist[] Playlists { get; init; } = Array.Empty<PinnedPlaylist>();
     public int CoverSize { get; init; } = 34;
     public int BarCount { get; init; } = 20;
     public bool CenterBars { get; init; } = true;
@@ -31,7 +33,9 @@ internal sealed record Settings
 
     public Settings Normalize() => this with
     {
-        SchemaVersion = 4,
+        SchemaVersion = 5,
+        VisualizerMode = Enum.IsDefined(VisualizerMode) ? VisualizerMode : VisualizerStyle.Bars,
+        Playlists = PinnedPlaylist.Normalize(Playlists),
         Source = Enum.IsDefined(Source) ? Source : PlayerSource.Spotifast,
         Route = Enum.IsDefined(Route) ? Route : AudioRoute.Auto,
         ExactSessionId = (ExactSessionId ?? "").Trim()[..Math.Min((ExactSessionId ?? "").Trim().Length, 512)],
