@@ -14,6 +14,15 @@ internal static class StartupPolicy
     internal static int NormalizeDelay(int seconds) => Array.IndexOf(Delays, seconds) >= 0 ? seconds : DefaultDelay;
     internal static string TaskName(string sid) => "MauveBar-" + sid;
 
+    // COM interop maps HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) to
+    // FileNotFoundException on some runtimes, not always COMException.
+    internal static bool IsMissingTask(Exception error)
+    {
+        if (error.HResult == unchecked((int)0x80070002)) return true;
+        return error is System.Reflection.TargetInvocationException && error.InnerException != null
+            && IsMissingTask(error.InnerException);
+    }
+
     internal static string CreateXml(string sid, string exe, int seconds)
     {
         if (string.IsNullOrWhiteSpace(sid) || string.IsNullOrWhiteSpace(exe))

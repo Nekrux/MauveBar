@@ -55,7 +55,11 @@ internal static class StartupTask
                 }
                 if (!enabled)
                 {
-                    if (existing != null) f.DeleteTask(name, 0);
+                    if (existing != null)
+                    {
+                        try { f.DeleteTask(name, 0); }
+                        catch (Exception ex) when (StartupPolicy.IsMissingTask(ex)) { }
+                    }
                     return true;
                 }
                 // TASK_CREATE_OR_UPDATE (6), TASK_LOGON_INTERACTIVE_TOKEN (3).
@@ -67,11 +71,19 @@ internal static class StartupTask
         });
     }
 
+    internal static void EnableFromInstaller()
+    {
+        var current = Inspect();
+        if (current.Error != null) throw new InvalidOperationException(current.Error);
+        if (current.Enabled && current.CurrentCopy) return;
+        Configure(true, current.Enabled ? current.Delay : StartupPolicy.DefaultDelay);
+    }
+
     private static bool SamePath(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     private static object? Find(object folder, string name)
     {
         try { return ((dynamic)folder).GetTask(name); }
-        catch (COMException ex) when (ex.HResult == unchecked((int)0x80070002))
+        catch (Exception ex) when (StartupPolicy.IsMissingTask(ex))
         { return null; }
     }
 

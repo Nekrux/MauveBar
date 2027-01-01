@@ -112,4 +112,10 @@ Check(startupXml.Contains("InteractiveToken") && startupXml.Contains("LeastPrivi
     "Startup task uses the user's interactive session, limited privileges and no duplicate instance");
 Check(!StartupPolicy.ReadXml(startupXml.Replace(StartupPolicy.Description, "Other task")).Owned,
     "Refuse to modify an unrelated task");
+Check(StartupPolicy.IsMissingTask(new System.IO.FileNotFoundException()), "First startup: missing COM task may be FileNotFoundException");
+Check(StartupPolicy.IsMissingTask(new System.Runtime.InteropServices.COMException("Not found", unchecked((int)0x80070002))),
+    "First startup: missing COM task may be COMException");
+Check(StartupPolicy.IsMissingTask(new System.Reflection.TargetInvocationException(new System.IO.FileNotFoundException())),
+    "Wrapped missing-task exception");
+Check(!StartupPolicy.IsMissingTask(new UnauthorizedAccessException()), "Access denied must remain an error");
 Console.WriteLine($"{passed} checks passed.");

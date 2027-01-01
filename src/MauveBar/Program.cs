@@ -30,12 +30,15 @@ internal sealed class Program : Application
         {
             try
             {
-                StartupTask.Configure(args[0] == "--enable-startup", StartupPolicy.DefaultDelay, onlyCurrentCopy: true);
+                if (args[0] == "--enable-startup") StartupTask.EnableFromInstaller();
+                else StartupTask.Configure(false, StartupPolicy.DefaultDelay, onlyCurrentCopy: true);
                 return 0;
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Avvio automatico: {ex.Message}", "MauveBar", MessageBoxButton.OK, MessageBoxImage.Warning);
+                // Do not display a modal window inside Setup or Uninstall.
+                // The caller handles the exit code; the Settings UI reports details.
+                Console.Error.WriteLine($"Startup: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}");
                 return 1;
             }
         }
@@ -140,7 +143,7 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.5.0 · Windows {Environment.OSVersion.Version}
+MauveBar 0.6.0 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}

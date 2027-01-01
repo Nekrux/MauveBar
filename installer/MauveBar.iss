@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.5.0"
+  #define AppVersion "0.6.0"
 #endif
 
 [Setup]
@@ -35,6 +35,10 @@ english.Startup=Start MauveBar when signing in (30-second delay)
 italian.Startup=Avvia MauveBar all'accesso (ritardo di 30 secondi)
 english.Launch=Launch MauveBar
 italian.Launch=Avvia MauveBar
+english.StartupFailed=Installation completed, but Windows refused to configure automatic startup. You can try again in MauveBar Settings.
+italian.StartupFailed=Installazione completata, ma Windows non ha configurato l'avvio automatico. Puoi riprovare dalle Impostazioni di MauveBar.
+english.RemoveStartupFailed=Windows refused to remove the MauveBar startup task. Check Task Scheduler for the MauveBar task for this user.
+italian.RemoveStartupFailed=Windows non ha rimosso l'attivita di avvio di MauveBar. Controlla l'Utilita di pianificazione.
 
 [Tasks]
 Name: "autostart"; Description: "{cm:Startup}"; Flags: unchecked
@@ -46,8 +50,44 @@ Source: "..\build\MauveBar\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 Name: "{group}\MauveBar"; Filename: "{app}\MauveBar.exe"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\MauveBar.exe"; Parameters: "--enable-startup"; Tasks: autostart; Flags: waituntilterminated
 Filename: "{app}\MauveBar.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-Filename: "{app}\MauveBar.exe"; Parameters: "--remove-startup"; RunOnceId: "RemoveMauveBarStartup"; Flags: waituntilterminated
+[Code]
+procedure ConfigureStartup(const Enable: Boolean);
+var
+  ResultCode: Integer;
+  Args, FailureMessage: String;
+begin
+  if Enable then begin
+    Args := '--enable-startup';
+    FailureMessage := CustomMessage('StartupFailed');
+  end else begin
+    Args := '--remove-startup';
+    FailureMessage := CustomMessage('RemoveStartupFailed');
+  end;
+  if not FileExists(ExpandConstant('{app}\MauveBar.exe')) then begin
+    Log('MauveBar executable missing during startup configuration.');
+    SuppressibleMsgBox(FailureMessage, mbInformation, MB_OK, IDOK);
+    exit;
+  end;
+  if not Exec(ExpandConstant('{app}\MauveBar.exe'), Args, ExpandConstant('{app}'),
+              SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
+    Log('MauveBar startup configuration could not run.');
+    SuppressibleMsgBox(FailureMessage, mbInformation, MB_OK, IDOK);
+  end else if ResultCode <> 0 then begin
+    Log(Format('MauveBar startup configuration returned exit code %d.', [ResultCode]));
+    SuppressibleMsgBox(FailureMessage, mbInformation, MB_OK, IDOK);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('autostart') then
+    ConfigureStartup(True);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    ConfigureStartup(False);
+end;

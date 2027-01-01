@@ -1,73 +1,52 @@
-# MauveBar 0.5.0 — build sperimentale
+<div align="center">
+  <img src="docs/logo.png" width="72" alt="MauveBar icon">
+  <h1>MauveBar</h1>
+  <p>Un piccolo widget musicale per la barra delle applicazioni di Windows.</p>
+  <p><a href="https://github.com/Nekrux/MauveBar/releases/latest"><strong>Download</strong></a> · <a href="https://github.com/Nekrux/MauveBar/releases">Releases e changelog</a> · <a href="https://github.com/Nekrux/MauveBar/issues">Segnala un problema</a></p>
+  <img src="docs/widget.webp" alt="MauveBar in riproduzione sulla taskbar">
+</div>
 
-Widget musicale originale per Windows x64, dedicato a Spotifast, Spotify e Soloist. Non include codice o componenti di FluentFlyout. Non usa rete, telemetria, login, integrazioni nel gioco, iniezioni, driver, modifiche a Explorer o privilegi di amministratore.
+## Funzionalità
 
-## Download
+- Titolo, artista, copertina e anello di avanzamento del brano.
+- Controlli precedente, play/pausa e successivo.
+- Visualizzatore audio in tempo reale con barre configurabili.
+- Posizionamento automatico accanto alle icone centrali, o manuale.
+- Sospensione del rendering a schermo intero, per non sovrapporsi ai giochi.
+- Avvio automatico opzionale, anche ritardato.
 
-Scarica la versione Windows x64 da [Releases](https://github.com/Nekrux/MauveBar/releases).
-- **Setup:** installer per il solo utente corrente, senza privilegi amministrativi. Collegamento nel menu Start e disinstallazione da Impostazioni di Windows. L'avvio automatico è facoltativo e disattivato per impostazione predefinita.
-- **Portable:** estrai tutto il contenuto dello ZIP in una cartella e avvia `MauveBar.exe`. Non occorre il .NET SDK.
-- **SHA256SUMS.txt:** impronte SHA-256 dei pacchetti.
+MauveBar è dedicato a **Spotifast, Spotify e Soloist**. Metadati e comandi provengono dalla sessione multimediale Windows selezionata; l'audio è limitato al processo del player, non al mix di sistema.
 
-Le build sono sperimentali e non firmate digitalmente; non disabilitare le protezioni di Windows. Chiudi la versione precedente dalla tray prima di aggiornare. L'installer non elimina le impostazioni del widget.
+## Download e installazione
 
-## Novità 0.5.0
+Dalla [release più recente](https://github.com/Nekrux/MauveBar/releases/latest) scegli:
 
-- Icona della tray dedicata alle piccole dimensioni, più piena e leggibile; l'icona dell'eseguibile rimane invariata.
-- **Impostazioni → Avvio automatico**: disattivato per impostazione predefinita, oppure immediato / 15 / 30 / 60 / 120 secondi dopo l'accesso (30 secondi proposti). Premi **Salva avvio automatico**. Si usa una sola attività visibile nell'Utilità di pianificazione, relativa all'utente corrente, senza elevazione, password, servizio o processo in attesa. Se sposti la versione portable, salva nuovamente l'opzione dalla nuova posizione. Disattivala prima di eliminare una copia portable.
-- Installer Inno Setup per il solo utente; rimuove l'attività di avvio associata al proprio eseguibile durante la disinstallazione. Se è registrata un'altra copia, non la rimuove.
-- Pipeline Windows: test, pubblicazione self-contained, ZIP portable e installer; pacchetti e checksum in Actions. Solo i commit esplicitamente marcati `release: v...` su main pubblicano una prerelease dopo il completamento della build.
+| Pacchetto | Utilizzo |
+| --- | --- |
+| `*-setup.exe` | Installa per l'utente corrente, senza privilegi amministrativi. |
+| `*-portable.zip` | Estrai tutti i file in una cartella e avvia `MauveBar.exe`. |
+| `SHA256SUMS.txt` | Verifica l'integrità dei due pacchetti. |
 
-Nessuna modifica alla cattura audio, al rendering del widget, alla selezione della sorgente o all'ancoraggio rispetto a 0.4.1.
+Chiudi MauveBar prima di aggiornare. L'installer offre l'avvio automatico come scelta facoltativa; puoi cambiarlo anche da **Impostazioni → Avvio automatico**. Per la versione portable, disattivalo prima di eliminare o spostare la cartella, oppure salvalo nuovamente dalla nuova posizione.
 
-## Avvio locale dal sorgente
+## Requisiti
 
-1. Chiudi **una versione precedente di MauveBar** e FluentFlyout dall'area di notifica.
-2. Estrai la nuova cartella in una posizione separata.
-3. Esegui `build.cmd` (richiede il .NET 10 SDK x64 già usato per le versioni precedenti).
-4. Avvia `build/MauveBar/MauveBar.exe`. Lascia insieme i file della cartella pubblicata.
-5. Il widget si posiziona a sinistra delle icone centrali. La tray e l'EXE usano la nuova icona MauveBar. Il widget intenzionalmente non occupa un pulsante nella taskbar e non appare in Alt+Tab; la finestra Impostazioni invece ha un'icona e appare normalmente.
+- Windows 10 (build 19041 o successiva) / Windows 11, x64.
+- Un player compatibile attivo.
+- Nessun SDK necessario per le build scaricabili (runtime .NET incluso).
 
-Questa distribuzione contiene il sorgente, non un eseguibile precompilato. I test C# e la pubblicazione avvengono sul PC Windows. Il primo restore può richiedere Internet per i pacchetti Microsoft di compilazione/runtime; nessun pacchetto di terze parti è dichiarato. L'eseguibile prodotto localmente non è firmato digitalmente. Non disattivare Defender, SmartScreen, Vanguard o altre protezioni. In caso di errore, copia l'output di build.cmd.
+## Privacy e sicurezza
 
-## Correzione 0.4.1
+Niente telemetria, login, API Spotify, driver, servizi residenti, hook di tastiera o iniezioni. L'avvio automatico crea una sola attività visibile per l'utente corrente, solo su richiesta. Impostazioni e diagnostica rimangono locali; nessun audio viene registrato o salvato.
 
-La 0.4 poteva mostrare un fotogramma fermo (copertina mancante, pulsante immutato): ripristinata la chiamata UpdateLayeredWindow con posizione e dimensione esplicite della 0.3, senza modificare la grafica o l'ancoraggio. La diagnostica della 0.4 mostrava copertina disponibile ma PID acquisito 0. Il visualizzatore ora cattura l'audio del solo PID musicale selezionato quando il widget è visibile, anche in caso di stato SMTC incoerente; non cattura altri processi e durante il silenzio le barre sono inattive. Il pulsante risponde temporaneamente al comando inviato e poi si sincronizza con lo stato SMTC (con fallback al segnale reale del processo selezionato se il player dichiara impropriamente di non essere in riproduzione). Non si inviano comandi aggiuntivi o simulati. La diagnostica distingue stato SMTC, conversione della copertina, PID richiesto/effettivo, FFT, picco, fotogrammi riusciti e falliti.
+I binari non sono firmati digitalmente. Il sorgente è disponibile e ogni release passa attraverso la pipeline di compilazione e test di GitHub Actions. Non disattivare le protezioni di Windows. Le verifiche di comportamento su desktop e in gioco rimangono necessarie.
 
-Non è stata modificata la disposizione grafica, non sono state aggiunte impostazioni e i dati salvati della 0.4 sono compatibili. Il nuovo metodo di aggiornamento visivo è ancora da verificare direttamente su Windows.
+## Compilazione dal sorgente
 
-## Cambiamenti introdotti nella 0.4
+Installa il [.NET 10 SDK x64](https://dotnet.microsoft.com/download/dotnet/10.0) su Windows, quindi esegui `build.cmd` dalla cartella del repository. Verranno eseguiti i test e pubblicato `build/MauveBar/MauveBar.exe`.
 
-- **Copertina compatta:** diametro predefinito 34 px logici, regolabile tra 22 e 38; ridotto rispetto alla 0.3. Anello di progressione più sottile. Sfondo completamente trasparente per impostazione predefinita. Il widget rimane originale, con accenti mauve.
-- **Cursore:** WM_SETCURSOR restituisce esplicitamente la freccia di sistema quando il puntatore si trova sulla finestra del widget, senza modificare il cursore globale o catturare tastiera/mouse.
-- **Ripristino dopo Alt+Tab:** controllo del foreground ogni 50 ms anche a widget nascosto (prima: 250 ms). Il controllo anticipa il ripristino su cambio foreground. Rimozione del ritardo di copertura a 650 ms e della promozione topmost periodica indiscriminata: la finestra si ripresenta al primo rilevamento della taskbar disponibile. Se esiste già una superficie valida, la mostra immediatamente e aggiorna i pixel nello stesso tick. Un controllo dell'ordine Z verifica il recupero se Explorer ha spostato la taskbar davanti al widget.
-- **Gaming:** rileva tramite normali query Win32 se la finestra in primo piano copre il monitor della taskbar e, come riscontro alternativo, se la taskbar è effettivamente coperta. Non usa hook globali né accesso ai processi del gioco. Non effettua rendering quando è nascosto; smette di analizzare l'audio, mantenendo brevemente la cattura già aperta per evitare riconnessioni ripetute. L'audio può riattivarsi dopo la comparsa del widget, mentre i metadati continuano ad aggiornarsi. Nessun ritardo artificiale alla riapparizione. Il fullscreen esclusivo e i desktop protetti restano sotto il controllo di Windows: non sono supportati overlay sopra il gioco, e il tempo reale di ripristino va verificato sul PC.
-- **Rendering nativo:** stesso HWND Win32 trasparente non attivante e buffer DIB riusabili della 0.3, con posizione e dimensione esplicite durante ogni presentazione del frame in 0.4.1. Diagnostica con durata ultimo frame, massimo, intervallo massimo fra tick e durata del ripristino dopo il rilevamento.
-- **Visualizzatore:** da 8 a 20 barre reali (FFT a 20 bande), simmetriche o dal basso, linea di base opzionale. Predefiniti: 20 barre, centrate, linea di base. Nessun flyout del prossimo brano.
-- **Ancoraggio stabile:** individua una sola volta il gruppo centrale tramite UI Automation, su thread separato. Non effettua una nuova scansione a ogni Alt+Tab. Se non riesce a trovare il gruppo in 2,2 secondi, stima fissa al 30% della larghezza o posizione manuale. Ricalibrazione dal menu tray o quando cambia il rettangolo della taskbar. Non riserva uno slot nativo.
-- **Sospensione di prova:** dal menu tray «Sospendi widget (test)» si nasconde il widget, si ferma il timer, la cattura e l'attività periodica dei metadati. «Riprendi widget» riattiva tutto; eventuali richieste già inviate a Windows possono completarsi. Utile per confronto A/B senza chiudere Spotify o il gioco.
-- **Migrazione:** i nuovi controlli usano i valori predefiniti. Le preferenze di posizione, sorgente e audio della 0.3 sono conservate. Premendo Applica si salva lo schema 4. Per configurazioni ancora precedenti alla 0.3 restano valide le migrazioni dell'ancoraggio e dello sfondo.
+Per generare l'installer è necessario anche Inno Setup 6; il file di configurazione è `installer/MauveBar.iss`. Le build automatiche sono disponibili in [Actions](https://github.com/Nekrux/MauveBar/actions).
 
-## Sorgente e visualizzatore
+---
 
-Scegli Spotifast, Spotify o Soloist dalla tray. Con Spotifast, la route audio Auto preferisce `soloist.exe` se presente; in caso di silenzio seleziona direttamente Spotifast o Soloist. Se l'ID del client non è riconosciuto, copia il suo ID dalla diagnostica nell'unico campo "ID esatto della sessione". Nessun fallback verso browser o mix di sistema.
-
-Titolo/artista/copertina/timeline provengono esclusivamente dalla sessione SMTC selezionata. Se la sorgente non pubblica un'immagine, appare una nota; se non pubblica una timeline valida, appare soltanto un anello neutro. Audio WASAPI process loopback per PID e suo albero, FFT con buffer fissi, 20 bande, 8–20 barre a massimo 20 Hz. Nessuna registrazione audio, microfono, file audio o audio generato.
-
-Un'unica lettura immagine in corso, una copertina in memoria; il buffer grafico e i GDI object vengono liberati alla variazione di dimensione e a chiusura. Queste scelte riducono attività inutile, ma il consumo reale e l'assenza di memory leak devono essere verificati su Windows.
-
-## Test mirati
-
-- Riproduci musica e video Firefox contemporaneamente; metti il player in pausa e verifica che le barre non reagiscano al video.
-- Verifica che il widget si trovi immediatamente prima del gruppo centrale (se compare una stima, apri tray → Ricalibra posizione; se serve usa margine manuale).
-- Passa tra Firefox e Valorant e torna al desktop più volte. Se il widget si ripresenta ancora in ritardo quando la taskbar è già visibile, copia la diagnostica prima di riavviare. Controlla che il cursore sia una normale freccia sul widget.
-- Cambia brano, pausa e riattiva rapidamente. Confronta il tempo riportato in Comando con il ritardo visivo del titolo e dell'icona. La diagnostica mostrerà se il provider non ha ancora aggiornato i metadati.
-- Confronta RAM privata, handle e prestazioni in gioco dopo 30–60 minuti.
-
-Impostazioni → Copia diagnostica; contiene ID delle sessioni, PID, stato, RAM, handle e tempo del comando, **non** titoli, credenziali o audio. I dati non vengono mai inviati automaticamente. Le impostazioni sono in %LOCALAPPDATA%/MauveBar/settings.json; l'attività di avvio è creata solo su scelta esplicita dell'utente.
-
-## Sorgente e verifica
-
-`src/MauveBar` include tutto il codice; `tests/MauveBar.CoreTests` include controlli di selezione sorgente, PID, FFT, progressione, ancoraggio, guardia di presentazione e misura della copertina. Lo script build.cmd esegue questi test prima della pubblicazione. La pipeline GitHub Actions compila ed esegue i test su Windows. La verifica manuale su desktop e in gioco rimane necessaria.
-
-API Microsoft: [WM_SETCURSOR](https://learn.microsoft.com/windows/win32/menurc/wm-setcursor), [UpdateLayeredWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-updatelayeredwindow), [SetWindowPos](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowpos), [Windows SMTC](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssession), [UI Automation threading](https://learn.microsoft.com/dotnet/framework/ui-automation/ui-automation-threading-issues), [Process loopback](https://learn.microsoft.com/windows/win32/api/audioclientactivationparams/ns-audioclientactivationparams-audioclient_process_loopback_params).
+MauveBar è un progetto indipendente, non affiliato a Spotify, Spotifast o FluentFlyout.

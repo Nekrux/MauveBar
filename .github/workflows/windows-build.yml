@@ -55,6 +55,11 @@ jobs:
           }
           [IO.File]::WriteAllText((Join-Path $PWD "dist/SHA256SUMS.txt"), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
           "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Installer and startup integration smoke test
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content 'src/MauveBar/MauveBar.csproj' -Raw)).Project.PropertyGroup.Version
+          ./tests/Smoke-Installer.ps1 -SetupPath "dist/MauveBar-$version-win-x64-setup.exe" -PortableExe "build/MauveBar/MauveBar.exe"
       - name: Upload Windows packages
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -79,19 +84,24 @@ jobs:
         with:
           name: MauveBar-windows-x64
           path: dist
-      - name: Publish prerelease
+      - name: Publish latest release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           (cd dist && sha256sum --check SHA256SUMS.txt)
+          subject="$(printf '%s\n' "$RELEASE_MESSAGE" | head -n 1)"
+          [[ "$subject" == "release: v$VERSION "* || "$subject" == "release: v$VERSION" ]]
+          notes="$(printf '%s\n' "$RELEASE_MESSAGE" | tail -n +3)"
+          [[ -n "$notes" ]]
           gh release create "v$VERSION" \
             "dist/MauveBar-$VERSION-win-x64-portable.zip" \
             "dist/MauveBar-$VERSION-win-x64-setup.exe" \
             dist/SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "MauveBar v$VERSION" --prerelease \
-            --notes "Experimental Windows x64 build. Portable ZIP and per-user installer; both unsigned. Checksums attached. Core tests passed during CI; desktop and gaming behaviour require manual verification."
+            --target "$GITHUB_SHA" --title "MauveBar v$VERSION" --latest \
+            --notes "$notes"
