@@ -53,6 +53,12 @@ internal sealed class Widget : IDisposable
     private readonly float[] _read = new float[Spectrum.Bands], _levels = new float[Spectrum.Bands];
     private readonly RectangleF[] _buttons = new RectangleF[3];
     private Settings _settings;
+    private AdvancedPopup? _popup;
+    private RectangleF _coverHit, _controlsHit;
+    private TaskbarNative.Rect _screen;
+    private bool _shellForeground;
+    private int _orderRepairs;
+    public string ExtrasStatus => _popup?.Status ?? "Chiuso";
     private LayerBuffer? _buffer;
     private Bitmap? _cover;
     private BitmapSource? _lastImage;
@@ -81,7 +87,7 @@ internal sealed class Widget : IDisposable
     public bool ManuallySuspended => _manualSuspend;
     public string CoverRenderStatus { get; private set; } = "In attesa";
     public string PlaybackRenderStatus => $"Icona: {(_displayPlaying ? "pausa" : "play")} | picco visualizzatore: {_spectrumPeak:F2}";
-    public string PerformanceStatus => $"Frame: {_frames} (OK {_presentedFrames}, errori {_failedFrames}) · ultimo {_lastFrameMs:F1} ms · max {_peakFrameMs:F1} ms | ripristino dopo rilevamento desktop: {_lastRestoreMs} ms | max intervallo timer: {_maxTickGap} ms";
+    public string PerformanceStatus => $"Frame: {_frames} (OK {_presentedFrames}, errori {_failedFrames}) · ultimo {_lastFrameMs:F1} ms · max {_peakFrameMs:F1} ms | ripristino dopo rilevamento desktop: {_lastRestoreMs} ms | max intervallo timer: {_maxTickGap} ms | ripristini ordine: {_orderRepairs}";
     public Widget(Settings settings, MediaService media, ProcessAudio audio, Spectrum spectrum)
     {
         _settings = settings; _media = media; _audio = audio; _spectrum = spectrum;
@@ -94,7 +100,7 @@ internal sealed class Widget : IDisposable
     public void ApplySettings(Settings settings)
     {
         bool reanchor = settings.AutoPosition && !_settings.AutoPosition;
-        _settings = settings; _dirty = true; _nextPlacement = 0;
+        _popup?.Hide(); _settings = settings; _dirty = true; _nextPlacement = 0;
         if (reanchor) RequestAnchor();
         Tick();
     }
@@ -140,12 +146,13 @@ internal sealed class Widget : IDisposable
             return;
         }
 
+        _screen = screen;
         // Guard before layout scans, rendering, or reordering. No extra restore delay:
         // returning to a desktop window restores on the first observation.
         var provisional = TaskbarNative.Place(_settings, rect, scale, _centralLeft);
-        bool fullscreen = _settings.HideInFullscreen &&
+        bool fullscreen = !_shellForeground && _settings.HideInFullscreen &&
             TaskbarNative.IsFullscreenForeground(foreground, bar, _window.Handle, screen, scale);
-        bool covered = !fullscreen && _settings.HideInFullscreen &&
+        bool covered = !_shellForeground && !fullscreen && _settings.HideInFullscreen &&
             !TaskbarNative.HasVisibleSurface(bar, rect, provisional, foreground);
         if (_presentation.Update(fullscreen || covered, now, 0))
         {
@@ -192,7 +199,7 @@ internal sealed class Widget : IDisposable
         var previous = _placement;
         _placement = p;
         bool geometryChanged = previous != p;
-        if (geometryChanged) _dirty = true;
+        if (geometryChanged) { _dirty = true; _popup?.Hide(); }
         bool first = !_visible || !TaskbarNative.NativeVisible(_window.Handle);
         // Explorer can reorder the taskbar a little after Alt+Tab. Check more frequently
         // only during that short transition, never promote when already above the bar.
@@ -203,6 +210,15 @@ internal sealed class Widget : IDisposable
         {
             _lastOrderCheck = now;
             wrongOrder = !TaskbarNative.IsTopmost(_window.Handle) || TaskbarNative.TaskbarAboveWidget(bar, _window.Handle);
+            // Windows can leave a layered HWND logically visible but below the taskbar.
+            // Test a guaranteed hit-testable button, never raise against an unrelated app.
+            if (!wrongOrder && !first && !geometryChanged && _buttons[1].Width > 0)
+            {
+                var point = new TaskbarNative.Point(p.X + (int)(_buttons[1].Left+_buttons[1].Width/2),
+                    p.Y + (int)(_buttons[1].Top+_buttons[1].Height/2));
+                wrongOrder = TaskbarNative.HitWindow(bar, point);
+            }
+            if (wrongOrder) _orderRepairs++;
         }
         _visible = true; _hiddenSince = -1;
         if (first) _dirty = true;
@@ -222,11 +238,12 @@ internal sealed class Widget : IDisposable
                 _desktopDetectedAt = -1;
             }
         }
-        PlacementStatus = _anchorStatus;
+        PlacementStatus = _anchorStatus + (_shellForeground ? " · shell Windows" : "");
     }
 
     private void SetHidden(string reason, long now)
     {
+        _popup?.Hide();
         PlacementStatus = reason;
         if (_visible || TaskbarNative.NativeVisible(_window.Handle))
         {
@@ -255,7 +272,12 @@ internal sealed class Widget : IDisposable
             _lastState = state;
             IntPtr foreground = TaskbarNative.Foreground;
             bool changedForeground = foreground != _foreground;
-            if (changedForeground) _foregroundChangedAt = now;
+            if (changedForeground)
+            {
+                _foregroundChangedAt = now;
+                _shellForeground = TaskbarNative.IsShellForeground(foreground);
+                _popup?.Hide();
+            }
             _foreground = foreground;
             if (changedForeground || now >= _nextPlacement)
             {
@@ -315,8 +337,25 @@ internal sealed class Widget : IDisposable
             if (Math.Abs(fraction - _lastFraction) >= .002 || (fraction < 0 && _lastFraction >= 0)) _dirty = true;
             if (_feedbackControl >= 0 && now >= _feedbackUntil) { _feedbackControl = -1; _dirty = true; }
             if (_dirty) Render(state, now, p);
+            UpdateHover(now, state, p);
         }
         catch (Exception ex) { RenderStatus = $"Errore widget (0x{ex.HResult:X8}); riprovo"; _dirty = true; }
+    }
+
+    private void UpdateHover(long now, MediaState state, TaskbarNative.Placement p)
+    {
+        if (!TaskbarNative.TryCursor(out var cursor)) { _popup?.Hide(); return; }
+        var hover = AdvancedPopup.Kind.None;
+        RectangleF anchor = default;
+        float x = cursor.X-p.X, y = cursor.Y-p.Y;
+        if (x >= 0 && x < p.Width && y >= 0 && y < p.Height && TaskbarNative.HitWindow(_window.Handle, cursor))
+        {
+            if (_coverHit.Contains(x,y) && state.HasSession) { hover = AdvancedPopup.Kind.Cover; anchor = _coverHit; }
+            else if (_controlsHit.Contains(x,y) && (state.HasSession || state.AudioPid > 0))
+            { hover = AdvancedPopup.Kind.Controls; anchor = _controlsHit; }
+        }
+        if (_popup == null && hover != AdvancedPopup.Kind.None) _popup = new AdvancedPopup(_media);
+        _popup?.Update(now,p,_screen,hover,anchor,cursor,state,_cover);
     }
 
     private static Bitmap ConvertImage(BitmapSource source)
@@ -367,6 +406,8 @@ internal sealed class Widget : IDisposable
         }
         float diameter = (float)PresentationPolicy.CoverDiameter(_settings.CoverSize, height, s);
         var ring = new RectangleF(4*s, (height-diameter)/2, diameter, diameter);
+        _coverHit = RectangleF.Inflate(ring, 2*s, 2*s);
+        using (var hit = new SolidBrush(Color.FromArgb(1,0,0,0))) g.FillRectangle(hit, _coverHit);
         float inset = 2.2f*s;
         var photo = RectangleF.Inflate(ring, -inset, -inset);
         if (_cover != null)
@@ -393,6 +434,8 @@ internal sealed class Widget : IDisposable
         float barsWidth = _settings.Visualizer ? 72*s : 0;
         float buttonWidth = 29*s, buttonHeight = Math.Min(height, 34*s);
         float controlsLeft = width - barsWidth - 3*buttonWidth - 7*s;
+        _controlsHit = new RectangleF(controlsLeft, (height-buttonHeight)/2, width-controlsLeft, buttonHeight);
+        using (var hit = new SolidBrush(Color.FromArgb(1,0,0,0))) g.FillRectangle(hit, _controlsHit);
         float textLeft = ring.Right + 8*s, textWidth = Math.Max(1, controlsLeft - textLeft - 5*s);
         using var titleFont = new Font("Segoe UI", 13*s, FontStyle.Regular, GraphicsUnit.Pixel);
         using var artistFont = new Font("Segoe UI", 11.5f*s, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -472,6 +515,6 @@ internal sealed class Widget : IDisposable
     {
         if (_disposed) return;
         _disposed=true; _timer.Stop(); _layout.Dispose(); _audio.SetTarget(0);
-        _window.Dispose(); _buffer?.Dispose(); _cover?.Dispose();
+        _popup?.Dispose(); _window.Dispose(); _buffer?.Dispose(); _cover?.Dispose();
     }
 }

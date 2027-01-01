@@ -19,6 +19,14 @@ internal static class PresentationPolicy
             && window.Right >= monitor.Right - t && window.Bottom >= monitor.Bottom - t;
     }
 
+    public static bool IsShellSurface(string name) =>
+        name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("SearchHost.exe", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("SearchApp.exe", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("TextInputHost.exe", StringComparison.OrdinalIgnoreCase);
+
     // Hide immediately at the beginning of a presentation. Reappearance waits for
     // a short stable desktop interval, not an arbitrary topmost refresh.
     internal sealed class Guard

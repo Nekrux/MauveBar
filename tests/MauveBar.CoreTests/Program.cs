@@ -118,4 +118,24 @@ Check(StartupPolicy.IsMissingTask(new System.Runtime.InteropServices.COMExceptio
 Check(StartupPolicy.IsMissingTask(new System.Reflection.TargetInvocationException(new System.IO.FileNotFoundException())),
     "Wrapped missing-task exception");
 Check(!StartupPolicy.IsMissingTask(new UnauthorizedAccessException()), "Access denied must remain an error");
+Check(PresentationPolicy.IsShellSurface("StartMenuExperienceHost.exe"), "Start is shell, not game fullscreen");
+Check(PresentationPolicy.IsShellSurface("SearchHost.exe"), "Search host is shell");
+Check(PresentationPolicy.IsShellSurface("EXPLORER.EXE"), "Shell names case insensitive");
+Check(!PresentationPolicy.IsShellSurface("VALORANT.exe"), "Game is not shell");
+Check(!PresentationPolicy.IsShellSurface("myexplorer.exe"), "No partial shell name matches");
+Check(HoverPolicy.NextRepeat(RepeatMode.Off) == RepeatMode.List, "Repeat off to list");
+Check(HoverPolicy.NextRepeat(RepeatMode.List) == RepeatMode.Track, "Repeat list to track");
+Check(HoverPolicy.NextRepeat(RepeatMode.Track) == RepeatMode.Off, "Repeat track to off");
+Check(HoverPolicy.SeekFraction(0,-50,50,5) == 0, "Seek top is zero");
+Check(HoverPolicy.SeekFraction(50,0,50,5) == .25, "Seek right is one quarter");
+Check(HoverPolicy.SeekFraction(0,50,50,5) == .5, "Seek bottom is half");
+Check(HoverPolicy.SeekFraction(-50,0,50,5) == .75, "Seek left is three quarters");
+Check(HoverPolicy.SeekFraction(0,0,50,5) == null, "Cover center is not seek ring");
+Check(HoverPolicy.SeekFraction(90,0,50,5) == null, "Outside seek ring ignored");
+Check(HoverPolicy.SliderFraction(150,100,200) == .5f && HoverPolicy.SliderFraction(250,100,200) == 1
+    && HoverPolicy.SliderFraction(50,100,200) == 0, "Volume slider clamped");
+Check(SourceRules.VolumePids(processes,200,PlayerSource.Spotify,AudioRoute.Auto).SetEquals(new[]{200,201}), "Volume limited to Spotify family");
+Check(SourceRules.VolumePids(processes,301,PlayerSource.Spotifast,AudioRoute.Auto).SetEquals(new[]{301}), "Volume limited to selected Soloist");
+Check(SourceRules.VolumePids(processes,500,PlayerSource.Spotifast,AudioRoute.Auto).Count == 0, "Never adjust Firefox volume");
+Check(SourceRules.VolumePids(processes,300,PlayerSource.Spotifast,AudioRoute.Auto).Count == 0, "Stale route cannot adjust volume");
 Console.WriteLine($"{passed} checks passed.");

@@ -143,7 +143,7 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.6.0 · Windows {Environment.OSVersion.Version}
+MauveBar 0.7.0 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}
@@ -153,6 +153,10 @@ Copertina: {_media?.Cover.Status}
 Rendering copertina: {_widget?.CoverRenderStatus}
 Timeline: {(state.Progress.Available ? $"{state.Progress.Fraction(Environment.TickCount64):P0} / {state.Progress.Duration:F0}s" : "Non fornita dalla sorgente")}
 Comando: {_media?.CommandStatus}
+Seek supportato: {state.SeekEnabled}
+Repeat supportato: {state.RepeatEnabled} | stato: {state.Repeat?.ToString() ?? "non fornito"}
+Shuffle supportato: {state.ShuffleEnabled} | stato: {state.Shuffle?.ToString() ?? "non fornito"}
+Popup: {_widget?.ExtrasStatus}
 PID richiesto: {state.AudioPid}
 PID chiesto al catturatore: {_audio?.DesiredPid}
 PID acquisito: {_audio?.CapturedPid}

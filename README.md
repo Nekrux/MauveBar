@@ -10,6 +10,7 @@
 
 - Titolo, artista, copertina e anello di avanzamento del brano.
 - Controlli precedente, play/pausa e successivo.
+- Popup al passaggio del mouse: volume del player (mixer Windows), repeat, shuffle e avanzamento cliccabile sulla copertina. Seek, repeat e shuffle dipendono dalle capacità esposte dalla sessione multimediale.
 - Visualizzatore audio in tempo reale con barre configurabili.
 - Posizionamento automatico accanto alle icone centrali, o manuale.
 - Sospensione del rendering a schermo intero, per non sovrapporsi ai giochi.

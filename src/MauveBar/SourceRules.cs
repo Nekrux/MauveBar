@@ -6,7 +6,7 @@ namespace MauveBar;
 
 internal enum PlayerSource { Spotifast, Spotify, Soloist }
 internal enum AudioRoute { Auto, Spotifast, Soloist }
-internal enum MediaAction { Previous, Toggle, Next }
+internal enum MediaAction { Previous, Toggle, Next, Seek, Repeat, Shuffle }
 internal enum BarAnchor { Right, Left }
 
 internal static class SourceRules
@@ -43,6 +43,27 @@ internal static class SourceRules
     public static bool IsSoloProcess(string name) => name.Equals("soloist.exe", StringComparison.OrdinalIgnoreCase);
 
     internal readonly record struct ProcessRow(int Id, int ParentId, string FileName);
+
+    public static HashSet<int> VolumePids(IReadOnlyList<ProcessRow> all, int root, PlayerSource source, AudioRoute route)
+    {
+        var result = new HashSet<int>();
+        if (root <= 0 || SelectAudioPid(all, source, route) != root) return result;
+        var ids = all.ToDictionary(p => p.Id);
+        if (!ids.TryGetValue(root, out var selected)) return result;
+        Func<string, bool> matches = IsSpotifyProcess(selected.FileName) ? IsSpotifyProcess
+            : IsSoloProcess(selected.FileName) ? IsSoloProcess : IsFastProcess;
+        foreach (var row in all)
+        {
+            if (!matches(row.FileName)) continue;
+            var p = row;
+            for (int i = 0; i < 64; i++)
+            {
+                if (p.Id == root) { result.Add(row.Id); break; }
+                if (!ids.TryGetValue(p.ParentId, out p)) break;
+            }
+        }
+        return result;
+    }
 
     public static int SelectAudioPid(IReadOnlyList<ProcessRow> all, PlayerSource source, AudioRoute route)
     {

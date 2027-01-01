@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Media.Control;
+using Windows.Media;
 using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 using Manager = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager;
 using Playback = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
@@ -17,6 +18,11 @@ internal sealed record MediaState(
 {
     public string TrackKey { get; init; } = "";
     public TrackProgress Progress { get; init; }
+    public bool SeekEnabled { get; init; }
+    public bool RepeatEnabled { get; init; }
+    public bool ShuffleEnabled { get; init; }
+    public RepeatMode? Repeat { get; init; }
+    public bool? Shuffle { get; init; }
     public string PlaybackStatus { get; init; } = "Non disponibile";
     public bool HasSession => SessionId.Length > 0;
     public PlayerSource? SelectedSource { get; init; }
@@ -200,7 +206,15 @@ internal sealed class MediaService : IDisposable
                         next = new(selected.Id, "", "", playing, controls?.IsPreviousEnabled ?? false,
                             (controls?.IsPlayEnabled ?? false) || (controls?.IsPauseEnabled ?? false) || (controls?.IsPlayPauseToggleEnabled ?? false),
                             controls?.IsNextEnabled ?? false, previousPid, ids, "Sessione musicale attiva")
-                            { Progress = ReadProgress(selected.Session, playing), PlaybackStatus = info?.PlaybackStatus.ToString() ?? "Non disponibile" };
+                            {
+                                Progress = ReadProgress(selected.Session, playing),
+                                PlaybackStatus = info?.PlaybackStatus.ToString() ?? "Non disponibile",
+                                SeekEnabled = controls?.IsPlaybackPositionEnabled == true,
+                                RepeatEnabled = controls?.IsRepeatEnabled == true,
+                                ShuffleEnabled = controls?.IsShuffleEnabled == true,
+                                Repeat = ToRepeat(info?.AutoRepeatMode),
+                                Shuffle = info?.IsShuffleActive
+                            };
                     }
                     if (ReferenceEquals(settings, _settings) && !token.IsCancellationRequested)
                         _state = next with { SelectedSource = settings.Source, SelectedRoute = settings.Route, ExactId = settings.ExactSessionId };
@@ -281,7 +295,7 @@ internal sealed class MediaService : IDisposable
         catch { return default; }
     }
 
-    public bool Command(MediaAction action)
+    public bool Command(MediaAction action, double fraction = 0, string trackKey = "")
     {
         var target = _target; var settings = _settings;
         if (_suspended || target == null || target.Source != settings.Source || target.Route != settings.Route || target.ExactId != settings.ExactSessionId
@@ -294,13 +308,16 @@ internal sealed class MediaService : IDisposable
             long start = Environment.TickCount64;
             try
             {
-                if (_stop.IsCancellationRequested || !ReferenceEquals(target, _target))
+                if (_stop.IsCancellationRequested || _suspended || !ReferenceEquals(target, _target))
                 { Volatile.Write(ref _commandResult, 3); return; }
                 bool accepted = action switch
                 {
                     MediaAction.Previous => await target.Session.TrySkipPreviousAsync(),
                     MediaAction.Toggle => await ToggleAsync(target.Session),
                     MediaAction.Next => await target.Session.TrySkipNextAsync(),
+                    MediaAction.Seek => await SeekAsync(target, fraction, trackKey),
+                    MediaAction.Repeat => await RepeatAsync(target.Session),
+                    MediaAction.Shuffle => await ShuffleAsync(target.Session),
                     _ => false
                 };
                 Volatile.Write(ref _commandResult, accepted ? 2 : 3);
@@ -314,6 +331,48 @@ internal sealed class MediaService : IDisposable
             }
         });
         return true;
+    }
+
+    private static RepeatMode? ToRepeat(MediaPlaybackAutoRepeatMode? mode) => mode switch
+    {
+        MediaPlaybackAutoRepeatMode.None => RepeatMode.Off,
+        MediaPlaybackAutoRepeatMode.List => RepeatMode.List,
+        MediaPlaybackAutoRepeatMode.Track => RepeatMode.Track,
+        _ => null
+    };
+
+    private async Task<bool> SeekAsync(CommandTarget target, double fraction, string trackKey)
+    {
+        if (!double.IsFinite(fraction) || trackKey.Length == 0 || State.TrackKey != trackKey) return false;
+        if (target.Session.GetPlaybackInfo()?.Controls?.IsPlaybackPositionEnabled != true) return false;
+        var timeline = target.Session.GetTimelineProperties();
+        long start = timeline.StartTime.Ticks, end = timeline.EndTime.Ticks;
+        if (end <= start || (double)end - start > TimeSpan.TicksPerDay) return false;
+        long pos = start + (long)((end - start) * Math.Clamp(fraction, 0, 1));
+        long min = timeline.MinSeekTime.Ticks, max = timeline.MaxSeekTime.Ticks;
+        if (max > min) pos = Math.Clamp(pos, min, max);
+        if (_suspended || !ReferenceEquals(target, _target) || State.TrackKey != trackKey) return false;
+        return await target.Session.TryChangePlaybackPositionAsync(pos);
+    }
+
+    private static async Task<bool> RepeatAsync(Session session)
+    {
+        var info = session.GetPlaybackInfo();
+        if (info?.Controls?.IsRepeatEnabled != true || ToRepeat(info.AutoRepeatMode) is not { } current) return false;
+        var next = HoverPolicy.NextRepeat(current) switch
+        {
+            RepeatMode.List => MediaPlaybackAutoRepeatMode.List,
+            RepeatMode.Track => MediaPlaybackAutoRepeatMode.Track,
+            _ => MediaPlaybackAutoRepeatMode.None
+        };
+        return await session.TryChangeAutoRepeatModeAsync(next);
+    }
+
+    private static async Task<bool> ShuffleAsync(Session session)
+    {
+        var info = session.GetPlaybackInfo();
+        if (info?.Controls?.IsShuffleEnabled != true || info.IsShuffleActive is not bool current) return false;
+        return await session.TryChangeShuffleActiveAsync(!current);
     }
 
     private static async Task<bool> ToggleAsync(Session session)

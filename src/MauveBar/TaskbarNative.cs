@@ -123,6 +123,25 @@ internal static class TaskbarNative
         return false;
     }
 
+    public static bool IsShellForeground(IntPtr foreground)
+    {
+        if (foreground == IntPtr.Zero) return false;
+        GetWindowThreadProcessId(foreground, out uint pid);
+        if (pid == 0) return false;
+        foreach (var row in ProcessSnapshot.Read())
+            if (row.Id == (int)pid) return PresentationPolicy.IsShellSurface(row.FileName);
+        return false;
+    }
+
+    public static bool TryCursor(out Point point) => GetCursorPos(out point);
+    public static bool HitWindow(IntPtr hwnd, Point point)
+    {
+        var hit = WindowFromPoint(point);
+        return hit == hwnd || (hit != IntPtr.Zero && GetAncestor(hit, 2) == hwnd);
+    }
+    public static void Capture(IntPtr hwnd) => SetCapture(hwnd);
+    public static void EndCapture() => ReleaseCapture();
+
     public static bool IsTopmost(IntPtr hwnd) => (GetWindowLongPtr(hwnd, -20).ToInt64() & 8L) != 0;
     public static IntPtr ArrowCursor() => LoadCursor(IntPtr.Zero, new IntPtr(32512)); // IDC_ARROW
     public static void SetArrowCursor(IntPtr cursor) { if (cursor != IntPtr.Zero) SetCursor(cursor); }
@@ -162,6 +181,9 @@ internal static class TaskbarNative
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern IntPtr SetCapture(IntPtr hwnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ShowWindow(IntPtr hwnd,int cmd);

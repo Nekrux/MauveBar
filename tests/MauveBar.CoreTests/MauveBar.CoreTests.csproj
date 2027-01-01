@@ -14,5 +14,6 @@
     <Compile Include="../../src/MauveBar/PresentationPolicy.cs" Link="PresentationPolicy.cs" />
     <Compile Include="../../src/MauveBar/PlaybackDisplay.cs" Link="PlaybackDisplay.cs" />
     <Compile Include="../../src/MauveBar/StartupPolicy.cs" Link="StartupPolicy.cs" />
+    <Compile Include="../../src/MauveBar/HoverPolicy.cs" Link="HoverPolicy.cs" />
   </ItemGroup>
 </Project>
