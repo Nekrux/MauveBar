@@ -102,4 +102,14 @@ display.ToggleIntent(false,2000);
 Check(!display.Resolve(true,true,true,false,2100), "Immediate bounded pause button feedback");
 Check(display.Resolve(true,true,false,false,3300), "Pending toggle expires back to reported playback");
 Check(!display.Resolve(true,false,true,false,3400), "No matching session resets icon");
+Check(StartupPolicy.NormalizeDelay(-1) == 30 && StartupPolicy.NormalizeDelay(0) == 0 &&
+    StartupPolicy.NormalizeDelay(120) == 120, "Startup delay is bounded to supported choices");
+var startupXml = StartupPolicy.CreateXml("S-1-5-21-123", @"C:\Music & apps\MauveBar.exe", 30);
+var startupInfo = StartupPolicy.ReadXml(startupXml);
+Check(startupInfo.Owned && startupInfo.Delay == 30 && startupInfo.Path == @"C:\Music & apps\MauveBar.exe",
+    "Task definition round-trip, including escaped path");
+Check(startupXml.Contains("InteractiveToken") && startupXml.Contains("LeastPrivilege") && startupXml.Contains("IgnoreNew"),
+    "Startup task uses the user's interactive session, limited privileges and no duplicate instance");
+Check(!StartupPolicy.ReadXml(startupXml.Replace(StartupPolicy.Description, "Other task")).Owned,
+    "Refuse to modify an unrelated task");
 Console.WriteLine($"{passed} checks passed.");

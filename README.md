@@ -1,14 +1,28 @@
-# MauveBar 0.4.1 — build sperimentale
+# MauveBar 0.5.0 — build sperimentale
 
 Widget musicale originale per Windows x64, dedicato a Spotifast, Spotify e Soloist. Non include codice o componenti di FluentFlyout. Non usa rete, telemetria, login, integrazioni nel gioco, iniezioni, driver, modifiche a Explorer o privilegi di amministratore.
 
-## Build da GitHub
+## Download
 
-La [sezione Actions](https://github.com/Nekrux/MauveBar/actions) compila e testa automaticamente la versione corrente su Windows x64. Apri una build riuscita e scarica l'artefatto `MauveBar-win-x64`; estrai tutti i file in una cartella e avvia `MauveBar.exe`. L'eseguibile non è firmato digitalmente. La compilazione automatica non sostituisce i test manuali del widget su Windows e in gioco. Gli artefatti rimangono disponibili per 30 giorni.
+Scarica la versione Windows x64 da [Releases](https://github.com/Nekrux/MauveBar/releases).
+- **Setup:** installer per il solo utente corrente, senza privilegi amministrativi. Collegamento nel menu Start e disinstallazione da Impostazioni di Windows. L'avvio automatico è facoltativo e disattivato per impostazione predefinita.
+- **Portable:** estrai tutto il contenuto dello ZIP in una cartella e avvia `MauveBar.exe`. Non occorre il .NET SDK.
+- **SHA256SUMS.txt:** impronte SHA-256 dei pacchetti.
 
-## Avvio locale
+Le build sono sperimentali e non firmate digitalmente; non disabilitare le protezioni di Windows. Chiudi la versione precedente dalla tray prima di aggiornare. L'installer non elimina le impostazioni del widget.
 
-1. Chiudi **MauveBar 0.1/0.2/0.3/0.4** e FluentFlyout dall'area di notifica.
+## Novità 0.5.0
+
+- Icona della tray dedicata alle piccole dimensioni, più piena e leggibile; l'icona dell'eseguibile rimane invariata.
+- **Impostazioni → Avvio automatico**: disattivato per impostazione predefinita, oppure immediato / 15 / 30 / 60 / 120 secondi dopo l'accesso (30 secondi proposti). Premi **Salva avvio automatico**. Si usa una sola attività visibile nell'Utilità di pianificazione, relativa all'utente corrente, senza elevazione, password, servizio o processo in attesa. Se sposti la versione portable, salva nuovamente l'opzione dalla nuova posizione. Disattivala prima di eliminare una copia portable.
+- Installer Inno Setup per il solo utente; rimuove l'attività di avvio associata al proprio eseguibile durante la disinstallazione. Se è registrata un'altra copia, non la rimuove.
+- Pipeline Windows: test, pubblicazione self-contained, ZIP portable e installer; pacchetti e checksum in Actions. Solo i commit esplicitamente marcati `release: v...` su main pubblicano una prerelease dopo il completamento della build.
+
+Nessuna modifica alla cattura audio, al rendering del widget, alla selezione della sorgente o all'ancoraggio rispetto a 0.4.1.
+
+## Avvio locale dal sorgente
+
+1. Chiudi **una versione precedente di MauveBar** e FluentFlyout dall'area di notifica.
 2. Estrai la nuova cartella in una posizione separata.
 3. Esegui `build.cmd` (richiede il .NET 10 SDK x64 già usato per le versioni precedenti).
 4. Avvia `build/MauveBar/MauveBar.exe`. Lascia insieme i file della cartella pubblicata.
@@ -50,10 +64,10 @@ Un'unica lettura immagine in corso, una copertina in memoria; il buffer grafico 
 - Cambia brano, pausa e riattiva rapidamente. Confronta il tempo riportato in Comando con il ritardo visivo del titolo e dell'icona. La diagnostica mostrerà se il provider non ha ancora aggiornato i metadati.
 - Confronta RAM privata, handle e prestazioni in gioco dopo 30–60 minuti.
 
-Impostazioni → Copia diagnostica; contiene ID delle sessioni, PID, stato, RAM, handle e tempo del comando, **non** titoli, credenziali o audio. I dati non vengono mai inviati automaticamente. La sola configurazione scritta dall'app è %LOCALAPPDATA%/MauveBar/settings.json.
+Impostazioni → Copia diagnostica; contiene ID delle sessioni, PID, stato, RAM, handle e tempo del comando, **non** titoli, credenziali o audio. I dati non vengono mai inviati automaticamente. Le impostazioni sono in %LOCALAPPDATA%/MauveBar/settings.json; l'attività di avvio è creata solo su scelta esplicita dell'utente.
 
 ## Sorgente e verifica
 
-`src/MauveBar` include tutto il codice; `tests/MauveBar.CoreTests` include controlli di selezione sorgente, PID, FFT, progressione, ancoraggio, guardia di presentazione e misura della copertina. Lo script build.cmd esegue questi test prima della pubblicazione. L'ambiente di preparazione Linux non dispone di .NET SDK o Windows, quindi non è stato possibile compilare/eseguire la versione 0.4.1 lì.
+`src/MauveBar` include tutto il codice; `tests/MauveBar.CoreTests` include controlli di selezione sorgente, PID, FFT, progressione, ancoraggio, guardia di presentazione e misura della copertina. Lo script build.cmd esegue questi test prima della pubblicazione. La pipeline GitHub Actions compila ed esegue i test su Windows. La verifica manuale su desktop e in gioco rimane necessaria.
 
 API Microsoft: [WM_SETCURSOR](https://learn.microsoft.com/windows/win32/menurc/wm-setcursor), [UpdateLayeredWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-updatelayeredwindow), [SetWindowPos](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowpos), [Windows SMTC](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssession), [UI Automation threading](https://learn.microsoft.com/dotnet/framework/ui-automation/ui-automation-threading-issues), [Process loopback](https://learn.microsoft.com/windows/win32/api/audioclientactivationparams/ns-audioclientactivationparams-audioclient_process_loopback_params).

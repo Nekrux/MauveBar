@@ -18,19 +18,39 @@ internal sealed class Program : Application
     private Widget? _widget;
     private SettingsWindow? _settingsWindow;
     private Forms.NotifyIcon? _tray;
-    private System.Drawing.Icon? _appIcon;
+    private System.Drawing.Icon? _appIcon, _trayIcon;
     private Forms.ContextMenuStrip? _menu;
     private bool _shuttingDown;
 
     [STAThread]
-    public static void Main()
+    public static int Main(string[] args)
     {
+        // Installer commands do not start WPF, the audio capture or the widget.
+        if (args.Length == 1 && (args[0] == "--enable-startup" || args[0] == "--remove-startup"))
+        {
+            try
+            {
+                StartupTask.Configure(args[0] == "--enable-startup", StartupPolicy.DefaultDelay, onlyCurrentCopy: true);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Avvio automatico: {ex.Message}", "MauveBar", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return 1;
+            }
+        }
+        bool scheduled = args.Length == 1 && args[0] == "--startup";
         using var mutex = new Mutex(true, @"Local\MauveBar_0_1", out bool firstInstance);
-        if (!firstInstance) { MessageBox.Show("MauveBar è già in esecuzione. Controlla l'icona accanto all'orologio."); return; }
+        if (!firstInstance)
+        {
+            if (!scheduled) MessageBox.Show("MauveBar è già in esecuzione. Controlla l'icona accanto all'orologio.");
+            return 0;
+        }
         var app = new Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         try { app.Run(); }
         catch (Exception ex) { MessageBox.Show($"Avvio non riuscito: {ex.Message}", "MauveBar", MessageBoxButton.OK, MessageBoxImage.Error); }
         finally { app.Cleanup(); }
+        return 0;
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -63,9 +83,20 @@ internal sealed class Program : Application
             }
         }
         catch { }
+        try
+        {
+            using var stream = typeof(Program).Assembly.GetManifestResourceStream("MauveBar.TrayIcon");
+            if (stream != null)
+            {
+                using var icon = new System.Drawing.Icon(stream, new System.Drawing.Size(
+                    Forms.SystemInformation.SmallIconSize.Width, Forms.SystemInformation.SmallIconSize.Height));
+                _trayIcon = (System.Drawing.Icon)icon.Clone();
+            }
+        }
+        catch { }
         _tray = new Forms.NotifyIcon
         {
-            Icon = _appIcon ?? System.Drawing.SystemIcons.Application,
+            Icon = _trayIcon ?? _appIcon ?? System.Drawing.SystemIcons.Application,
             Text = "MauveBar · widget musicale", ContextMenuStrip = _menu, Visible = true
         };
         _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings));
@@ -109,7 +140,7 @@ internal sealed class Program : Application
         double memory = self.WorkingSet64 / (1024d * 1024);
         double privateMemory = self.PrivateMemorySize64 / (1024d * 1024);
         return $"""
-MauveBar 0.4.1 · Windows {Environment.OSVersion.Version}
+MauveBar 0.5.0 · Windows {Environment.OSVersion.Version}
 Sorgente: {_settings.Source} / audio: {_settings.Route}
 Sessione: {(state.HasSession ? state.SessionId : "nessuna")}
 Media: {state.Status}
@@ -152,7 +183,7 @@ ID delle sessioni Windows (nessun titolo/brano):
         _shuttingDown = true;
         try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
         try { _menu?.Dispose(); } catch { }
-        try { _appIcon?.Dispose(); } catch { }
+        try { _trayIcon?.Dispose(); _appIcon?.Dispose(); } catch { }
         try { _settingsWindow?.Close(); } catch { }
         try { _widget?.Dispose(); } catch { }
         try { _audio?.Dispose(); } catch { }
@@ -186,6 +217,31 @@ internal sealed class SettingsWindow : Window
             Text = "Il tuo player, sulla barra delle applicazioni.",
             Foreground = Palette.Muted, FontSize = 12, Margin = new Thickness(0, 3, 0, 16)
         });
+        Section(root, "Avvio automatico");
+        var startup = StartupTask.Inspect();
+        var startupEnabled = Check(root, "Avvia MauveBar all'accesso a Windows", startup.Enabled);
+        var delayChoices = new[] { "Subito", "15 secondi", "30 secondi", "60 secondi", "120 secondi" };
+        var startupDelay = Combo(root, "Ritardo dopo l'accesso", delayChoices,
+            Array.IndexOf(StartupPolicy.Delays, StartupPolicy.NormalizeDelay(startup.Delay)));
+        startupDelay.IsEnabled = startupEnabled.IsChecked == true;
+        startupEnabled.Checked += (_, _) => startupDelay.IsEnabled = true;
+        startupEnabled.Unchecked += (_, _) => startupDelay.IsEnabled = false;
+        var startupFeedback = Palette.TextLine(StartupDescription(startup), 11, Palette.Muted);
+        startupFeedback.TextWrapping = TextWrapping.Wrap;
+        var startupSave = new Button { Content = "Salva avvio automatico", Padding = new Thickness(10, 5, 10, 5),
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 7, 0, 4) };
+        startupSave.Click += (_, _) =>
+        {
+            try
+            {
+                StartupTask.Configure(startupEnabled.IsChecked == true,
+                    StartupPolicy.Delays[Math.Max(0, startupDelay.SelectedIndex)]);
+                startupFeedback.Text = StartupDescription(StartupTask.Inspect());
+            }
+            catch (Exception ex) { startupFeedback.Text = $"Avvio automatico non modificato: {ex.Message}"; }
+        };
+        root.Children.Add(startupSave);
+        root.Children.Add(startupFeedback);
         Section(root, "Player");
         _source = Combo(root, "Sorgente musicale", new[] { "Spotifast", "Spotify", "Soloist / Spotifast Soloist" }, (int)settings.Source);
         _route = Combo(root, "Processo audio (solo con Spotifast)", new[] { "Automatico · preferisci Soloist se avviato", "Spotifast", "Soloist" }, (int)settings.Route);
@@ -297,6 +353,14 @@ internal sealed class SettingsWindow : Window
             _feedback.Text = "Impostazioni applicate.";
         }
         catch (Exception ex) { _feedback.Text = $"Impossibile salvare: {ex.Message}"; }
+    }
+
+    private static string StartupDescription(StartupTask.Status status)
+    {
+        if (status.Error != null) return "Non disponibile: " + status.Error;
+        if (!status.Exists || !status.Enabled) return "Disattivato.";
+        if (!status.CurrentCopy) return "Attivo per un'altra copia di MauveBar. Salva per usare questa.";
+        return status.Delay == 0 ? "Attivo all'accesso." : $"Attivo, ritardo {status.Delay} s.";
     }
 
     private static void Section(Panel panel, string title)

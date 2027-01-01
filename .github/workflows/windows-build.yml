@@ -12,8 +12,10 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
-    timeout-minutes: 20
+    runs-on: windows-2025
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -27,16 +29,69 @@ jobs:
         run: dotnet run --project tests/MauveBar.CoreTests/MauveBar.CoreTests.csproj -c Release
       - name: Publish Windows x64
         run: dotnet publish src/MauveBar/MauveBar.csproj -c Release -r win-x64 --self-contained true -o build/MauveBar
-      - name: Verify executable
+      - name: Package portable and installer
+        id: package
         shell: pwsh
         run: |
           if (-not (Test-Path 'build/MauveBar/MauveBar.exe')) {
             throw 'MauveBar.exe not found'
           }
-      - name: Upload Windows build
+          $version = ([xml](Get-Content 'src/MauveBar/MauveBar.csproj' -Raw)).Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path 'build/MauveBar/*' -DestinationPath "dist/MauveBar-$version-win-x64-portable.zip" -CompressionLevel Optimal
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($null -eq $command) { throw 'Inno Setup not installed on runner' }
+            $iscc = $command.Source
+          }
+          & $iscc "/DAppVersion=$version" 'installer/MauveBar.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+          if (-not (Test-Path "dist/MauveBar-$version-win-x64-setup.exe")) { throw 'Installer missing' }
+          $sums = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD "dist/SHA256SUMS.txt"), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Upload Windows packages
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: MauveBar-win-x64
-          path: build/MauveBar/
+          name: MauveBar-windows-x64
+          path: dist/
           if-no-files-found: error
           retention-days: 30
+
+  # Publish only deliberately marked release commits on main, after tests and packaging.
+  # No credentials are passed to the build or pull-request jobs.
+  release:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified build packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: MauveBar-windows-x64
+          path: dist
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          gh release create "v$VERSION" \
+            "dist/MauveBar-$VERSION-win-x64-portable.zip" \
+            "dist/MauveBar-$VERSION-win-x64-setup.exe" \
+            dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "MauveBar v$VERSION" --prerelease \
+            --notes "Experimental Windows x64 build. Portable ZIP and per-user installer; both unsigned. Checksums attached. Core tests passed during CI; desktop and gaming behaviour require manual verification."
