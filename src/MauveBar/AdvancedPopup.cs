@@ -33,7 +33,13 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
     private bool _visible, _drag;
     private float? _dragLevel;
     private long _dragUntil;
-    private RectangleF _repeat, _shuffle, _slider, _ring, _volumeArea;
+    private RectangleF _repeat, _shuffle, _slider, _ring, _volumeArea, _speaker;
+    private readonly MuteMemory _mute=new();
+    private bool _speakerPressed;
+    private PlaylistTitleMotion _titleMotion;
+    private readonly float[] _titleWidths=new float[4], _titleOffsets=new float[4];
+    private float _titleViewport;
+
     private readonly RectangleF[] _pinHit=new RectangleF[4];
     private PinnedPlaylist[] _pins=Array.Empty<PinnedPlaylist>();
     private Bitmap?[] _art=Array.Empty<Bitmap?>();
@@ -60,6 +66,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
     {
         foreach(var bitmap in _art) bitmap?.Dispose();
         _surface=Color.FromArgb((int)Math.Round(settings.OverlayOpacity*255),59,57,84);
+        _titleMotion=settings.PlaylistTitles;
         _pins=PinnedPlaylist.Normalize(settings.Playlists); _art=new Bitmap?[_pins.Length];
         for(int i=0;i<_pins.Length;i++)
         {
@@ -113,6 +120,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
             _kind=hover;_lastInside=now;_nextFrame=0;_nextRead=now+350;_dragLevel=null;
             _openedAt=now;_animate=System.Windows.SystemParameters.ClientAreaAnimation;
             _lastPointer=null;_lastDirect=null;_lastVolume=null;_frameDirty=true;
+            Array.Clear(_titleWidths);Array.Clear(_titleOffsets);_titleViewport=0;
             float s=(float)widget.Scale;
             bool cover=_kind==Kind.Cover;
             bool hasPins=cover && _pins.Length>0 && SpotifastLocal.Eligible(state);
@@ -136,6 +144,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                 left=Math.Clamp(left,Math.Max(0,_shuffle.Right+2),Math.Max(_shuffle.Right+2,right-96));
                 _volumeArea=new RectangleF(left,3,Math.Max(92,right-left),29);
                 _slider=new RectangleF(_volumeArea.Left+25,3,Math.Max(18,_volumeArea.Width-73),29);
+                _speaker=new RectangleF(_volumeArea.Left,3,23,29);
             }
             if(_buffer==null||_buffer.Width!=width||_buffer.Height!=height)
             { _buffer?.Dispose();_buffer=new LayerBuffer(width,height); }
@@ -163,7 +172,14 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                 (pointer.HasValue&&_lastPointer.HasValue&&(pointer.Value.X!=_lastPointer.Value.X||pointer.Value.Y!=_lastPointer.Value.Y));
             var direct=_direct.State;var volume=_volume.State;
             bool changed=!ReferenceEquals(_lastDirect,direct)||!ReferenceEquals(_lastVolume,volume);
-            if(!HoverPolicy.NeedsFrame(_frameDirty||changed,moved,fading,now,_nextFrame))return;
+            bool scrolling=false;
+            if(_kind==Kind.Cover&&_titleMotion!=PlaylistTitleMotion.Static)
+                for(int i=0;i<_pins.Length;i++)
+                {
+                    float offset=PlaylistTitlePolicy.Offset(_titleMotion,_titleWidths[i],_titleViewport,now-_openedAt);
+                    if(Math.Abs(offset-_titleOffsets[i])>=.32f){scrolling=true;break;}
+                }
+            if(!HoverPolicy.NeedsFrame(_frameDirty||changed||scrolling,moved,fading,now,_nextFrame))return;
             _lastPointer=pointer;_lastDirect=direct;_lastVolume=volume;_frameDirty=false;
             _nextFrame=now+(_kind==Kind.Cover?100:250);
             long start=Stopwatch.GetTimestamp();
@@ -253,7 +269,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                     bool over=pointer is { } mouse&&r.Contains(mouse);
                     if(over&&snap!=null){using var hover=new SolidBrush(Color.FromArgb(55,Accent));using var p=Rounded(r,5);g.FillPath(hover,p);}
                     var thumb=new RectangleF(r.Left+5,r.Top+4,30,30);
-                    if(_art[i]!=null){using var clip=Rounded(thumb,4);var saved=g.Save();g.SetClip(clip);g.DrawImage(_art[i]!,thumb);g.Restore(saved);}
+                    if(_art[i]!=null){using var clip=Rounded(thumb,4);var saved=g.Save();g.SetClip(clip);g.DrawImage(_art[i]!,FitImage(_art[i]!,thumb));g.Restore(saved);}
                     else
                     {
                         using var tile=Rounded(thumb,4);using var tileBrush=new SolidBrush(Color.FromArgb(80,Accent));
@@ -261,7 +277,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                         using var note=new Font("Segoe UI Symbol",17,FontStyle.Regular,GraphicsUnit.Pixel);
                         g.DrawString("♫",note,muted,thumb,center);
                     }
-                    g.DrawString(_pins[i].Title,font,snap!=null?ink:muted,new RectangleF(thumb.Right+8,r.Top+1,r.Width-61,21),left);
+                    DrawPlaylistTitle(g,i,font,snap!=null?ink:muted,new RectangleF(thumb.Right+8,r.Top+1,r.Width-61,21),left,now);
                     g.DrawString(_pins[i].Shuffle?"Casuale":"Playlist",small,muted,new RectangleF(thumb.Right+8,r.Top+20,r.Width-61,16),left);
                     float cx=r.Right-12,cy=r.Top+r.Height/2;
                     g.FillPolygon(snap!=null?accent:muted,new[]{new PointF(cx-3,cy-5),new PointF(cx+5,cy),new PointF(cx-3,cy+5)});
@@ -276,7 +292,9 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
             DrawIconButton(g,_repeat,repeatEnabled,repeat is RepeatMode.List or RepeatMode.Track,0,repeat==RepeatMode.Track,pointer,small);
             DrawIconButton(g,_shuffle,shuffleEnabled,shuffle==true,1,false,pointer,small);
             float? level=Volume(now);
-            DrawIcon(g,_volumeArea.Left+11,_volumeArea.Top+_volumeArea.Height/2,2,level.HasValue?Ink:Muted,false,small);
+            _mute.Observe(level);
+            bool mutedVolume=level.HasValue&&level.Value<=0;
+            DrawIconButton(g,_speaker,VolumeAvailable(now),mutedVolume,mutedVolume?3:2,false,pointer,small);
             float sy=_slider.Top+_slider.Height/2;
             using var line=new Pen(Color.FromArgb(112,Muted),3){StartCap=LineCap.Round,EndCap=LineCap.Round};
             g.DrawLine(line,_slider.Left,sy,_slider.Right,sy);
@@ -290,6 +308,32 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                 new RectangleF(_slider.Right+4,3,44,29),center);
         }
         g.ResetTransform();return _buffer.Present(Handle,_place,alpha);
+    }
+
+    private void DrawPlaylistTitle(Graphics g,int index,Font font,Brush brush,RectangleF rect,StringFormat fallback,long now)
+    {
+        string title=_pins[index].Title;
+        _titleViewport=rect.Width;
+        using var fmt=StringFormat.GenericTypographic;
+        fmt.FormatFlags|=StringFormatFlags.NoWrap|StringFormatFlags.MeasureTrailingSpaces;
+        fmt.LineAlignment=StringAlignment.Center;
+        if(_titleWidths[index]<=0)_titleWidths[index]=g.MeasureString(title,font,new SizeF(10000,rect.Height),fmt).Width+1;
+        float width=_titleWidths[index];
+        if(!PlaylistTitlePolicy.Animates(_titleMotion,width,rect.Width))
+        {g.DrawString(title,font,brush,rect,fallback);_titleOffsets[index]=0;return;}
+        float offset=PlaylistTitlePolicy.Offset(_titleMotion,width,rect.Width,now-_openedAt);
+        _titleOffsets[index]=offset;
+        var saved=g.Save();g.SetClip(rect,CombineMode.Intersect);
+        float x=rect.Left-offset;
+        g.DrawString(title,font,brush,new RectangleF(x,rect.Top,width+3,rect.Height),fmt);
+        if(_titleMotion==PlaylistTitleMotion.Loop)
+            g.DrawString(title,font,brush,new RectangleF(x+width+PlaylistTitlePolicy.Gap,rect.Top,width+3,rect.Height),fmt);
+        g.Restore(saved);
+    }
+    private static RectangleF FitImage(Image image,RectangleF box)
+    {
+        float s=Math.Min(box.Width/image.Width,box.Height/image.Height),w=image.Width*s,h=image.Height*s;
+        return new RectangleF(box.Left+(box.Width-w)/2,box.Top+(box.Height-h)/2,w,h);
     }
 
     private static string Clock(double seconds)=>TimeSpan.FromSeconds(Math.Max(0,seconds)).ToString(seconds>=3600?@"h\:mm\:ss":@"m\:ss");
@@ -336,7 +380,8 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
         else
         {
             g.DrawPolygon(pen,new[]{new PointF(-9,-3),new PointF(-6,-3),new PointF(-1,-7),new PointF(-1,7),new PointF(-6,3),new PointF(-9,3)});
-            g.DrawArc(pen,-4,-4,12,8,-55,110);g.DrawArc(pen,-5,-8,15,16,-50,100);
+            if(icon==3){g.DrawLine(pen,3,-4,9,4);g.DrawLine(pen,9,-4,3,4);}
+            else{g.DrawArc(pen,-4,-4,12,8,-55,110);g.DrawArc(pen,-5,-8,15,16,-50,100);}
         }
         g.Restore(saved);
     }
@@ -347,12 +392,14 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
     {
         if(m.Msg==0x0020&&_arrow!=IntPtr.Zero){TaskbarNative.SetArrowCursor(_arrow);m.Result=new IntPtr(1);return;}
         if(m.Msg==0x0021){m.Result=new IntPtr(3);return;}
-        if(m.Msg==0x0215)_drag=false;
+        if(m.Msg==0x0215){_drag=false;_speakerPressed=false;}
         if(_visible&&(m.Msg==0x0201||m.Msg==0x0202||m.Msg==0x0200))
         {
             int packed=unchecked((int)m.LParam.ToInt64());float x=(short)(packed&0xFFFF)/(float)_place.Scale,y=(short)(packed>>16)/(float)_place.Scale;
             long now=Environment.TickCount64;var snap=Snapshot(now);
-            if(m.Msg==0x0201&&_kind==Kind.Controls&&RectangleF.Inflate(_slider,5,0).Contains(x,y)&&VolumeAvailable(now))
+            if(m.Msg==0x0201&&_kind==Kind.Controls&&_speaker.Contains(x,y)&&VolumeAvailable(now))
+            {_speakerPressed=true;TaskbarNative.Capture(Handle);}
+            else if(m.Msg==0x0201&&_kind==Kind.Controls&&RectangleF.Inflate(_slider,3,0).Contains(x,y)&&VolumeAvailable(now))
             {_drag=true;TaskbarNative.Capture(Handle);SetVolume(x,now);}
             else if(m.Msg==0x0200&&_drag)SetVolume(x,now);
             else if(m.Msg==0x0202)
@@ -360,7 +407,12 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                 if(_drag){SetVolume(x,now,true);_drag=false;TaskbarNative.EndCapture();}
                 else if(_kind==Kind.Controls)
                 {
-                    if(_repeat.Contains(x,y))
+                    if(_speakerPressed)
+                    {
+                        _speakerPressed=false;TaskbarNative.EndCapture();
+                        if(_speaker.Contains(x,y))ToggleMute(now);
+                    }
+                    else if(_repeat.Contains(x,y))
                     { if(snap!=null)_direct.Request(_state,SpotifastLocal.Action.Repeat);else if(_state.RepeatEnabled&&_state.Repeat.HasValue)_media.Command(MediaAction.Repeat); }
                     else if(_shuffle.Contains(x,y))
                     { if(snap!=null)_direct.Request(_state,SpotifastLocal.Action.Shuffle);else if(_state.ShuffleEnabled&&_state.Shuffle.HasValue)_media.Command(MediaAction.Shuffle); }
@@ -377,6 +429,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                             if(_pinHit[i].Contains(x,y)){_direct.Request(_state,SpotifastLocal.Action.Playlist,pin:_pins[i]);break;}
                 }
             }
+            if(m.Msg==0x0202)_speakerPressed=false;
             _frameDirty=true;
             m.Result=IntPtr.Zero;return;
         }
@@ -388,18 +441,34 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
         // Local thumb follows each mouse sample; coalesce player writes separately.
         _dragLevel=value;_dragUntil=now+650;_frameDirty=true;
         if(!force&&now-_lastDrag<HoverPolicy.DragCommandMs)return;
+        if(TrySendVolume(value,now))_mute.Observe(value);
+    }
+    private bool TrySendVolume(float value,long now)
+    {
         bool sent;
         if(SpotifastLocal.Eligible(_state))sent=_direct.Request(_state,SpotifastLocal.Action.Volume,value);
-        else if(_state.SelectedSource==PlayerSource.Spotify){_volume.Request(_state,value);sent=true;}
+        else if(_state.SelectedSource==PlayerSource.Spotify&&_state.AudioPid>0){_volume.Request(_state,value);sent=true;}
         else sent=false;
         if(sent)_lastDrag=now;
+        return sent;
+    }
+    private void ToggleMute(long now)
+    {
+        if(!VolumeAvailable(now)||Volume(now) is not float level)return;
+        float target=_mute.ToggleTarget(level);
+        if(TrySendVolume(target,now))
+        {
+            _dragLevel=target;_dragUntil=now+650;_frameDirty=true;
+            _mute.Observe(target);
+        }
     }
     public void Hide(bool discardReading=false)
     {
         _frameTimer.Stop();
-        if(_drag){_drag=false;TaskbarNative.EndCapture();}
+        if(discardReading)_mute.Reset();
+        if(_drag||_speakerPressed){_drag=false;_speakerPressed=false;TaskbarNative.EndCapture();}
         if(_visible)TaskbarNative.Hide(Handle);
-        if(_visible||_candidate!=Kind.None||discardReading){_volume.ClearPending();_direct.ClearPending(discardReading);}
+        if(_visible||_candidate!=Kind.None||discardReading){_volume.ClearPending(discardReading);_direct.ClearPending(discardReading);}
         _visible=false;_kind=_candidate=Kind.None;_dragLevel=null;_image=null;_frameDirty=false;
     }
     public void Dispose(){Hide();DestroyHandle();_buffer?.Dispose();foreach(var bitmap in _art)bitmap?.Dispose();}

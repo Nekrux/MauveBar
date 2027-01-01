@@ -61,8 +61,17 @@ internal sealed class SpotifastLocal
 
     public void ClearPending(bool discardReading=false)
     {
-        lock (_gate) { _pending = null; Interlocked.Increment(ref _generation); }
-        if(discardReading)_state = new("", "", null, 0, "Chiuso");
+        // An explicitly accepted click/drag may finish after hover-out.
+        // On actual player/settings changes, invalidate commands and cached readings.
+        lock (_gate)
+        {
+            if(discardReading)
+            {
+                _pending=null;Interlocked.Increment(ref _generation);
+                _state=new("","",null,0,"Chiuso");
+            }
+            else if(_pending?.Action==Action.Read)_pending=null;
+        }
     }
 
     private bool Current(Work work)

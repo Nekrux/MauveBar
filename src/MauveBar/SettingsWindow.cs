@@ -16,7 +16,7 @@ internal sealed class SettingsWindow : Window
     private readonly Action<Settings> _apply;
     private readonly Func<string> _diagnostic;
     private readonly CancellationTokenSource _closing = new();
-    private readonly ComboBox _source, _route, _anchor, _mode;
+    private readonly ComboBox _source, _route, _anchor, _mode, _playlistTitles;
     private readonly TextBox _offset, _width, _exactId, _diagnostics;
     private readonly CheckBox _spectrum, _hideIdle, _hideFullscreen, _autoPosition, _centerBars, _showBaseline;
     private readonly Slider _sensitivity, _opacity, _popupOpacity, _coverSize, _barCount, _vizWidth, _vizHeight;
@@ -59,7 +59,7 @@ internal sealed class SettingsWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1,GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
         var header=new DockPanel { Margin=new Thickness(0,0,0,18) };
-        var version=Label("0.9.1",12,Palette.Muted); DockPanel.SetDock(version,Dock.Right); header.Children.Add(version);
+        var version=Label("0.9.2",12,Palette.Muted); DockPanel.SetDock(version,Dock.Right); header.Children.Add(version);
         var title=Label("MauveBar",26); title.FontWeight=FontWeights.SemiBold; header.Children.Add(title);
         root.Children.Add(header);
         var nav=new System.Windows.Controls.Primitives.UniformGrid { Rows=1, Columns=4, Margin=new Thickness(0,0,0,18) };
@@ -127,8 +127,10 @@ internal sealed class SettingsWindow : Window
 
         // Four playlist slots, always preserved when switching tabs.
         var (playlist,pl,pr)=Page();
-        pl.Children.Add(Hint("Incolla un link o URI Spotify. Recupera da Spotify scarica titolo e miniatura pubblici, senza login."));
-        pr.Children.Add(Hint("Fino a quattro playlist Spotifast. L’ordine qui sotto è quello del popup."));
+        var motion=Card(pl,"Titoli nel popup");motion.MinHeight=110;
+        _playlistTitles=Combo(motion,"Titoli lunghi",new[]{"Avanti e indietro","Scorrimento continuo","Fermi con puntini"},(int)settings.PlaylistTitles);
+        var pinHelp=Card(pr,"Playlist pinnate");pinHelp.MinHeight=110;
+        pinHelp.Children.Add(Label("Recupera da Spotify aggiorna titolo e miniatura pubblici. Puoi poi rinominare la playlist o scegliere un file. Fino a quattro playlist.",12,Palette.Muted));
         for(int i=0;i<4;i++) BuildPin(i,i%2==0?pl:pr,i<settings.Playlists.Length?settings.Playlists[i]:null);
         _pages[2]=playlist;
 
@@ -234,11 +236,11 @@ internal sealed class SettingsWindow : Window
     {
         var card=Card(panel,$"Playlist {i+1}");
         var row=new DockPanel { Margin=new Thickness(0,0,0,6) };
-        _pinImages[i]=new Image { Width=56,Height=56,Stretch=Stretch.UniformToFill };
+        _pinImages[i]=new Image { Width=56,Height=56,Stretch=Stretch.Uniform };
         var art=new Border { Width=56,Height=56,CornerRadius=new CornerRadius(7), Background=Palette.Dim, Child=_pinImages[i], ClipToBounds=true,Margin=new Thickness(0,0,12,0) };
         DockPanel.SetDock(art,Dock.Left); row.Children.Add(art);
         var text=new StackPanel(); row.Children.Add(text);
-        _pinTitles[i]=Field(text,"Titolo",pin?.Title??""); _pinTitles[i].MaxLength=80;
+        _pinTitles[i]=Field(text,"Titolo",pin?.Title??""); _pinTitles[i].MaxLength=160;
         card.Children.Add(row);
         _pinLinks[i]=Field(card,"Link Spotify o URI playlist",pin?.Uri??""); _pinLinks[i].MaxLength=300;
         _pinArt[i]=pin?.Thumbnail??""; UpdatePinImage(i);
@@ -267,7 +269,7 @@ internal sealed class SettingsWindow : Window
         {
             var result=await PlaylistCoverService.FetchAsync(link,_closing.Token);
             if(_closing.IsCancellationRequested || revision!=_pinRevision[i])return;
-            if(_pinTitles[i].Text==title && (string.IsNullOrWhiteSpace(title)||title=="Playlist") && result.Title.Length>0) _pinTitles[i].Text=result.Title;
+            if(_pinTitles[i].Text==title && result.Title.Length>0) _pinTitles[i].Text=result.Title;
             if(result.Art!=null){_pinArt[i]=result.Art;UpdatePinImage(i);_pinStatus[i].Text=result.Status+" Premi Applica.";}
             else _pinStatus[i].Text=result.Status;
         }
@@ -324,7 +326,7 @@ internal sealed class SettingsWindow : Window
                 Source=(PlayerSource)_source.SelectedIndex, Route=(AudioRoute)_route.SelectedIndex, ExactSessionId=_exactId.Text,
                 Anchor=(BarAnchor)_anchor.SelectedIndex, Offset=offset, Width=width, AutoPosition=_autoPosition.IsChecked==true,
                 SurfaceOpacity=_opacity.Value, OverlayOpacity=_popupOpacity.Value, CoverSize=(int)_coverSize.Value,
-                Visualizer=_spectrum.IsChecked==true, VisualizerMode=(VisualizerStyle)_mode.SelectedIndex, Playlists=pins.ToArray(),
+                Visualizer=_spectrum.IsChecked==true, VisualizerMode=(VisualizerStyle)_mode.SelectedIndex, PlaylistTitles=(PlaylistTitleMotion)_playlistTitles.SelectedIndex, Playlists=pins.ToArray(),
                 HideWhenNoSource=_hideIdle.IsChecked==true,HideInFullscreen=_hideFullscreen.IsChecked==true,
                 Sensitivity=_sensitivity.Value,BarCount=(int)_barCount.Value,CenterBars=_centerBars.IsChecked==true,
                 ShowBaseline=_showBaseline.IsChecked==true,VisualizerWidth=(int)_vizWidth.Value,VisualizerHeight=(int)_vizHeight.Value

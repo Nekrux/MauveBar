@@ -34,7 +34,7 @@ internal sealed class PlayerVolume
         }
     }
 
-    public void ClearPending() { lock (_gate) _pending = null; }
+    public void ClearPending(bool discard=false) { if(discard)lock (_gate) _pending = null; }
     private bool StillSelected(Work work)
     {
         var current = _current();

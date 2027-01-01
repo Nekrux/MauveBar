@@ -50,7 +50,7 @@ internal sealed record PinnedPlaylist(string Title, string Uri, string Thumbnail
         if (pins == null) return Array.Empty<PinnedPlaylist>();
         return pins.Where(p => p != null && PlaylistUri(p.Uri) != null)
             .Select(p => new PinnedPlaylist(string.IsNullOrWhiteSpace(p.Title) ? "Playlist" :
-                p.Title.Trim()[..Math.Min(p.Title.Trim().Length, 80)], PlaylistUri(p.Uri)!,
+                p.Title.Trim()[..Math.Min(p.Title.Trim().Length, 160)], PlaylistUri(p.Uri)!,
                 (p.Thumbnail?.Length ?? 0) <= 65536 ? p.Thumbnail ?? "" : "", p.Shuffle))
             .DistinctBy(p => p.Uri).Take(4).ToArray();
     }

@@ -27,7 +27,19 @@ internal static class PlaylistCoverPolicy
         u.IsDefaultPort && u.UserInfo.Length==0 &&
         (u.AbsolutePath==expected.AbsolutePath || Regex.IsMatch(u.AbsolutePath,@"^/intl-[a-zA-Z-]{2,12}"+Regex.Escape(expected.AbsolutePath)+"$"));
     private static Uri? Thumbnail(string? s)=>Uri.TryCreate(s,UriKind.Absolute,out var u)&&IsThumbnail(u)?u:null;
-    private static string Title(string? s){s=(s??"").Trim();return s[..Math.Min(s.Length,80)];}
+    internal static string Title(string? s)
+    {
+        s=(s??"").Trim();
+        // Strip branding only when Spotify appended a recognisable page suffix.
+        if(s.EndsWith(" | Spotify",StringComparison.OrdinalIgnoreCase))
+        {
+            s=s[..^" | Spotify".Length].Trim();
+            s=Regex.Replace(s,@"\s*[-–·]\s*(?:playlist by|playlist di|playlist de)\s+.+$","",RegexOptions.IgnoreCase,TimeSpan.FromMilliseconds(100)).Trim();
+        }
+        return s[..Math.Min(s.Length,160)];
+    }
+    public static bool IsSquare(int width,int height)
+        => width>0&&height>0&&Math.Abs(width-(double)height)/Math.Max(width,height)<=.05;
     public static (string Title, Uri? Image) Parse(string json)
     {
         using var doc = JsonDocument.Parse(json);

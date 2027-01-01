@@ -3,16 +3,17 @@
   <h1>MauveBar</h1>
   <p>Un piccolo widget musicale per la barra delle applicazioni di Windows.</p>
   <p><a href="https://github.com/Nekrux/MauveBar/releases/latest"><strong>Download</strong></a> · <a href="https://github.com/Nekrux/MauveBar/releases">Releases e changelog</a> · <a href="https://github.com/Nekrux/MauveBar/issues">Segnala un problema</a></p>
-  <img src="docs/widget.webp" alt="MauveBar in riproduzione sulla taskbar">
+  <img src="docs/playlist-concept.webp" width="760" alt="Mockup del widget, anello di avanzamento e playlist pinnate">
+  <p><em>Concept grafico illustrativo; la resa effettiva dipende dalla configurazione.</em></p>
 </div>
 
 ## Funzionalità
 
 - Titolo, artista, copertina e anello di avanzamento del brano.
 - Controlli precedente, play/pausa e successivo.
-- Popup allineati ai controlli: repeat, shuffle, volume e avanzamento cliccabile sulla copertina.
+- Popup allineati ai controlli: repeat, shuffle, volume con mute/ripristino e avanzamento cliccabile sulla copertina.
 - Per Spotifast compatibile: volume interno, seek, repeat, shuffle e fino a quattro playlist pinnate tramite il suo canale locale ufficiale.
-- Playlist configurabili con link Spotify, titolo, miniatura recuperabile da Spotify o locale e modalità di riproduzione.
+- Playlist configurabili con link Spotify, titolo, miniatura recuperabile da Spotify o locale, modalità di riproduzione e scorrimento configurabile dei titoli lunghi.
 - Visualizzatore audio in tempo reale: barre, spettro continuo, dot matrix, forma d’onda, spettro speculare, segmenti LED, impulso e livello.
 - Impostazioni a schede e due colonne, con controlli contestuali e opacità dei popup regolabile.
 - Posizionamento automatico accanto alle icone centrali, o manuale.
@@ -20,9 +21,20 @@
 - Avvio automatico configurabile, ritardato di 30 secondi per le nuove installazioni.
 - Verifica manuale degli aggiornamenti da Sistema, con link alla release GitHub.
 
-MauveBar è dedicato a **Spotifast, Spotify e Soloist**. Metadati e controlli principali provengono dalla sessione multimediale Windows selezionata; l'audio è limitato al processo del player, non al mix di sistema. Il canale locale di Spotifast è usato solo mentre un popup è aperto; se non disponibile, seek/repeat/shuffle dipendono dal supporto Windows e il volume interno e le playlist restano disabilitati. Per Spotify desktop, il volume riguarda esclusivamente il mixer del player in Windows.
+MauveBar è dedicato a **Spotifast, Spotify e Soloist**. Metadati e controlli principali provengono dalla sessione multimediale Windows selezionata; l'audio è limitato al processo del player, non al mix di sistema. Il canale locale di Spotifast è usato interagendo con i popup (i comandi già inviati possono completarsi dopo la chiusura); se non disponibile, seek/repeat/shuffle dipendono dal supporto Windows e il volume interno e le playlist restano disabilitati. Per Spotify desktop, il volume riguarda esclusivamente il mixer del player in Windows.
 
-Per pinnare una playlist: **Impostazioni → Playlist**, incolla il link o URI, usa **Recupera da Spotify** per scaricare titolo e copertina pubblici quando disponibili, oppure scegli una miniatura dal disco. Premi **Applica modifiche** per salvare. Attiva la modalità casuale se desiderata; l'ordine del primo brano è deciso dal player.
+Per pinnare una playlist: **Impostazioni → Playlist**, incolla il link o URI, usa **Recupera da Spotify** per scaricare titolo e copertina pubblici quando disponibili, oppure scegli una miniatura dal disco. Premi **Applica modifiche** per salvare. Attiva la modalità casuale se desiderata; l'ordine del primo brano è deciso dal player. Nella stessa scheda scegli come mostrare i titoli lunghi: avanti e indietro, scorrimento continuo o testo fermo. Le immagini pubbliche possono differire da quelle mostrate nel client Spotify; MauveBar privilegia le miniature quadrate e conserva le proporzioni.
+
+## Visualizzatori
+
+<p align="center"><img src="docs/visualizers-concept.webp" width="760" alt="Concept di barre centrate, spettro, dot matrix e forma d’onda"></p>
+
+<details>
+<summary>Panoramica di tutti gli otto visualizzatori (mockup)</summary>
+<p align="center"><img src="docs/visualizers-overview.webp" width="760" alt="Rappresentazioni illustrative degli otto visualizzatori"></p>
+</details>
+
+*Le immagini sono concept grafici, non screenshot del desktop.*
 
 ## Download e installazione
 
@@ -44,7 +56,7 @@ Chiudi MauveBar prima di aggiornare. L'installer attiva l'avvio automatico con 3
 
 ## Privacy e sicurezza
 
-Niente telemetria, login, API Spotify con autenticazione, driver, servizi residenti, hook di tastiera o iniezioni. Il controllo del player usa il canale di controllo privato di Spotifast sul loopback (127.0.0.1): MauveBar verifica il processo proprietario della porta, non accede alle credenziali Spotify e non registra il token temporaneo d’istanza. Nessun servizio in ascolto. Soltanto su richiesta esplicita, il recupero della miniatura invia il link pubblico della playlist al servizio [oEmbed di Spotify](https://developer.spotify.com/documentation/embeds/reference/oembed) o, quando necessario, legge i metadati di anteprima pubblici della pagina Spotify e scarica la miniatura restituita da un CDN Spotify, senza credenziali o cookie. La miniatura è conservata localmente; le playlist non disponibili possono usare un file locale. La verifica manuale degli aggiornamenti consulta esclusivamente la release più recente di questo repository su GitHub; non scarica o installa automaticamente i binari. L'avvio automatico crea una sola attività visibile per l'utente corrente alla prima installazione, disattivabile in Sistema. Impostazioni e diagnostica rimangono locali; nessun audio viene registrato o salvato.
+Niente telemetria, login, API Spotify con autenticazione, driver, servizi residenti, hook di tastiera o iniezioni. Il controllo del player usa il canale di controllo privato di Spotifast sul loopback (127.0.0.1): MauveBar verifica il processo proprietario della porta, non accede alle credenziali Spotify e non registra il token temporaneo d’istanza. Nessun servizio in ascolto. Soltanto su richiesta esplicita, il recupero della miniatura invia il link pubblico della playlist alla pagina pubblica Spotify per leggere i metadati di anteprima o, quando necessario, al servizio [oEmbed di Spotify](https://developer.spotify.com/documentation/embeds/reference/oembed) e scarica la miniatura restituita da un CDN Spotify, senza credenziali o cookie. La miniatura è conservata localmente; le playlist non disponibili possono usare un file locale. La verifica manuale degli aggiornamenti consulta esclusivamente la release più recente di questo repository su GitHub; non scarica o installa automaticamente i binari. L'avvio automatico crea una sola attività visibile per l'utente corrente alla prima installazione, disattivabile in Sistema. Impostazioni e diagnostica rimangono locali; nessun audio viene registrato o salvato.
 
 I binari non sono firmati digitalmente. Il sorgente è disponibile e ogni release passa attraverso la pipeline di compilazione e test di GitHub Actions. Non disattivare le protezioni di Windows. Le verifiche di comportamento su desktop e in gioco rimangono necessarie.
 

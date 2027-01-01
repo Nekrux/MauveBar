@@ -18,5 +18,6 @@
     <Compile Include="../../src/MauveBar/PlayerFeatures.cs" Link="PlayerFeatures.cs" />
       <Compile Include="../../src/MauveBar/PlaylistCoverPolicy.cs" Link="PlaylistCoverPolicy.cs" />
       <Compile Include="../../src/MauveBar/UpdatePolicy.cs" Link="UpdatePolicy.cs" />
+      <Compile Include="../../src/MauveBar/OverlayInteraction.cs" Link="OverlayInteraction.cs" />
   </ItemGroup>
 </Project>
