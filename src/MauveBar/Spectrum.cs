@@ -7,6 +7,7 @@ internal sealed class Spectrum
 {
     public const int Bands = 20;
     public const int WavePoints = 64;
+    public const int EnergyPoints = 24;
     internal const int Size = 2048;
     private const int SampleRate = 44100;
     private readonly double[] _ring = new double[Size];
@@ -20,6 +21,8 @@ internal sealed class Spectrum
     private readonly float[] _published = new float[Bands];
     private readonly float[] _next = new float[Bands];
     private readonly float[] _wavePublished = new float[WavePoints], _waveNext = new float[WavePoints];
+    private readonly float[] _detail = new float[Bands], _detailNext = new float[Bands];
+    private readonly float[] _energy = new float[EnergyPoints];
     private readonly object _gate = new();
     private int _write, _filled;
 
@@ -82,17 +85,39 @@ internal sealed class Spectrum
             double amplitude = 4 * Math.Sqrt(max) / Size;
             double decibels = 20 * Math.Log10(Math.Max(0.000001, amplitude));
             _next[b] = (float)Math.Clamp((decibels + 60) / 55, 0, 1);
+            _detailNext[b] = VisualizerPolicy.CurveLevel(decibels,b,Bands);
         }
-        // Preserve the signed peak for each small block of actual PCM. No synthetic motion.
-        for (int i=0;i<WavePoints;i++)
+        // A rising zero crossing stabilizes the oscilloscope display while
+        // values still come directly from the selected player's PCM.
+        int window = 1024, trigger = Size-window;
+        for(int i=Size/4;i<Size-window;i++)
         {
-            double peak=0;
-            for (int j=i*Size/WavePoints;j<(i+1)*Size/WavePoints;j++)
-            { double sample=_ring[(_write+j)&(Size-1)]; if (Math.Abs(sample)>Math.Abs(peak)) peak=sample; }
-            _waveNext[i]=(float)peak;
+            double a=_ring[(_write+i-1)&(Size-1)], b=_ring[(_write+i)&(Size-1)];
+            if(a<=0 && b>0 && b-a>.001){trigger=i;break;}
         }
-        lock (_gate) { Array.Copy(_next, _published, Bands); Array.Copy(_waveNext,_wavePublished,WavePoints); }
+        double sq=0;
+        for(int i=0;i<Size;i++){double v=_ring[i];sq+=v*v;}
+        for(int i=0;i<WavePoints;i++)
+        {
+            int begin=trigger+i*window/WavePoints,end=trigger+(i+1)*window/WavePoints;
+            double sum=0;
+            for(int j=begin;j<end;j++)sum+=_ring[(_write+j)&(Size-1)];
+            _waveNext[i]=(float)(sum/Math.Max(1,end-begin));
+        }
+        lock (_gate)
+        {
+            Array.Copy(_next,_published,Bands);Array.Copy(_detailNext,_detail,Bands);
+            Array.Copy(_waveNext,_wavePublished,WavePoints);
+            Array.Copy(_energy,1,_energy,0,EnergyPoints-1);
+            _energy[^1]=VisualizerPolicy.EnergyLevel(Math.Sqrt(sq/Size));
+        }
     }
+
+    public void CopyDetailTo(float[] dest)
+    { if(dest.Length!=Bands)throw new ArgumentException();lock(_gate)Array.Copy(_detail,dest,Bands); }
+
+    public void CopyEnergyTo(float[] dest)
+    { if(dest.Length!=EnergyPoints)throw new ArgumentException();lock(_gate)Array.Copy(_energy,dest,EnergyPoints); }
 
     public void CopyTo(float[] destination)
     {
@@ -108,7 +133,7 @@ internal sealed class Spectrum
 
     public void ClearPublished()
     {
-        lock (_gate) { Array.Clear(_published); Array.Clear(_wavePublished); }
+        lock (_gate) { Array.Clear(_published); Array.Clear(_wavePublished); Array.Clear(_detail); Array.Clear(_energy); }
     }
 
     public void Reset()

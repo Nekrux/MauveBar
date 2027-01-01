@@ -16,6 +16,9 @@ internal sealed record Settings
     public int Width { get; init; } = 410;
     public bool AutoPosition { get; init; } = true;
     public double SurfaceOpacity { get; init; } = 0;
+    public double OverlayOpacity { get; init; } = .95;
+    public int VisualizerWidth { get; init; } = 132;
+    public int VisualizerHeight { get; init; } = 32;
     public bool Visualizer { get; init; } = true;
     public VisualizerStyle VisualizerMode { get; init; } = VisualizerStyle.Bars;
     public PinnedPlaylist[] Playlists { get; init; } = Array.Empty<PinnedPlaylist>();
@@ -33,7 +36,10 @@ internal sealed record Settings
 
     public Settings Normalize() => this with
     {
-        SchemaVersion = 5,
+        SchemaVersion = 6,
+        OverlayOpacity = double.IsFinite(OverlayOpacity) ? Math.Clamp(OverlayOpacity,.75,1) : .95,
+        VisualizerWidth = Math.Clamp(VisualizerWidth,90,160),
+        VisualizerHeight = Math.Clamp(VisualizerHeight,16,36),
         VisualizerMode = Enum.IsDefined(VisualizerMode) ? VisualizerMode : VisualizerStyle.Bars,
         Playlists = PinnedPlaylist.Normalize(Playlists),
         Source = Enum.IsDefined(Source) ? Source : PlayerSource.Spotifast,

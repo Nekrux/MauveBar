@@ -55,7 +55,10 @@ internal sealed class Widget : IDisposable
     private Settings _settings;
     private AdvancedPopup? _popup;
     private RectangleF _coverHit, _controlsHit, _visualizerHit;
-    private readonly float[] _wave = new float[Spectrum.WavePoints];
+    private readonly float[] _wave = new float[Spectrum.WavePoints], _energy = new float[Spectrum.EnergyPoints];
+    private readonly float[] _detail = new float[Spectrum.Bands], _detailLevels = new float[Spectrum.Bands];
+    private readonly PointF[] _mirrorLine=new PointF[Spectrum.Bands], _pulseLine=new PointF[Spectrum.EnergyPoints];
+    private float _waveGain;
     private readonly PointF[] _waveLine = new PointF[Spectrum.WavePoints], _spectrumLine = new PointF[Spectrum.Bands];
     private bool _shellTransition, _waveWasActive;
     private TaskbarNative.Rect _screen;
@@ -103,7 +106,7 @@ internal sealed class Widget : IDisposable
     public void ApplySettings(Settings settings)
     {
         bool reanchor = settings.AutoPosition && !_settings.AutoPosition;
-        _popup?.Hide(); _popup?.Configure(settings.Playlists); _settings = settings; _dirty = true; _nextPlacement = 0;
+        _popup?.Hide(); _popup?.Configure(settings); _settings = settings; Array.Clear(_detailLevels); Array.Clear(_energy); Array.Clear(_wave); _waveGain=0; _dirty = true; _nextPlacement = 0;
         if (reanchor) RequestAnchor();
         Tick();
     }
@@ -253,7 +256,7 @@ internal sealed class Widget : IDisposable
         if (_visible || TaskbarNative.NativeVisible(_window.Handle))
         {
             TaskbarNative.Hide(_window.Handle);
-            Array.Clear(_levels); _spectrumPeak = 0;
+            Array.Clear(_levels); Array.Clear(_detailLevels); Array.Clear(_energy); Array.Clear(_wave); _waveGain=0; _spectrumPeak = 0;
             _playbackDisplay.Reset();
         }
         _visible = false;
@@ -337,11 +340,36 @@ internal sealed class Widget : IDisposable
                     { _levels[i] = next; _dirty = true; }
                 }
             }
-            if (_settings.Visualizer && _settings.VisualizerMode == VisualizerStyle.Waveform)
+            if (_settings.Visualizer)
             {
-                if (audioWanted && _audio.CapturedPid == state.AudioPid) _spectrum.CopyWaveTo(_wave); else Array.Clear(_wave);
-                if (_spectrumPeak > .01f || _waveWasActive) _dirty = true;
-                _waveWasActive = _spectrumPeak > .01f;
+                bool haveSamples=audioWanted&&_audio.CapturedPid==state.AudioPid;
+                if(VisualizerPolicy.UsesDetailSpectrum(_settings.VisualizerMode))
+                {
+                    if(haveSamples)_spectrum.CopyDetailTo(_detail);else Array.Clear(_detail);
+                    for(int i=0;i<_detail.Length;i++)
+                    {
+                        float target=(float)Math.Clamp(_detail[i]*_settings.Sensitivity,0,1);
+                        float next=_detailLevels[i]+(target-_detailLevels[i])*(target>_detailLevels[i]?.82f:.36f);
+                        if(next<.01f)next=0;
+                        if(Math.Abs(next-_detailLevels[i])>.005f||next==0&&_detailLevels[i]!=0)
+                        { _detailLevels[i]=next;_dirty=true; }
+                    }
+                }
+                else if(_settings.VisualizerMode==VisualizerStyle.Waveform)
+                {
+                    if(haveSamples)_spectrum.CopyWaveTo(_wave);else Array.Clear(_wave);
+                    float peak=0;foreach(float v in _wave)peak=Math.Max(peak,Math.Abs(v));
+                    float gain=VisualizerPolicy.WaveGain(peak,_settings.Sensitivity);
+                    _waveGain=gain==0?0:_waveGain==0?gain:_waveGain+(gain-_waveGain)*.35f;
+                    if(gain>0||_waveWasActive)_dirty=true;
+                    _waveWasActive=gain>0;
+                }
+                else if(_settings.VisualizerMode is VisualizerStyle.Pulse or VisualizerStyle.Level)
+                {
+                    if(haveSamples)_spectrum.CopyEnergyTo(_energy);else Array.Clear(_energy);
+                    bool active=false;foreach(float v in _energy)if(v>.001f){active=true;break;}
+                    if(active||_waveWasActive)_dirty=true;_waveWasActive=active;
+                }
             }
             bool playing = _playbackDisplay.Resolve(state.Playing, state.HasSession, _spectrumPeak > .12f,
                 _media.CommandRejected, now);
@@ -368,7 +396,7 @@ internal sealed class Widget : IDisposable
             { hover = AdvancedPopup.Kind.Controls; anchor = _controlsHit; }
         }
         if (_popup == null && hover != AdvancedPopup.Kind.None)
-        { _popup = new AdvancedPopup(_media); _popup.Configure(_settings.Playlists); }
+        { _popup = new AdvancedPopup(_media); _popup.Configure(_settings); }
         _popup?.Update(now,p,_screen,hover,anchor,_buttons,_visualizerHit,cursor,state,_cover);
     }
 
@@ -445,7 +473,7 @@ internal sealed class Widget : IDisposable
             if (_lastFraction >= .999) g.DrawEllipse(pen, ring);
             else g.DrawArc(pen, ring, -90, (float)(_lastFraction * 360));
         }
-        float barsWidth = _settings.Visualizer ? Math.Min(132*s,Math.Max(84*s,width-150*s)) : 0;
+        float barsWidth = _settings.Visualizer ? Math.Min(_settings.VisualizerWidth*s,Math.Max(84*s,width-150*s)) : 0;
         float buttonWidth = 29*s, buttonHeight = Math.Min(height, 34*s);
         float controlsLeft = width - barsWidth - 3*buttonWidth - 7*s;
         _visualizerHit = _settings.Visualizer ? new RectangleF(width-barsWidth-2*s, (height-buttonHeight)/2, barsWidth, buttonHeight) : RectangleF.Empty;
@@ -496,54 +524,82 @@ internal sealed class Widget : IDisposable
 
     private void DrawVisualizer(Graphics g, RectangleF area, float height, float s, Brush accent, Color color)
     {
-        float maxH=Math.Min(32*s,height-6*s), cy=height/2, bottom=cy+maxH/2;
-        using var idle = new SolidBrush(Color.FromArgb(85,color));
-        using var line = new Pen(color,1.9f*s) { StartCap=LineCap.Round, EndCap=LineCap.Round, LineJoin=LineJoin.Round };
-        if (_settings.VisualizerMode == VisualizerStyle.Waveform)
+        float maxH=Math.Min(_settings.VisualizerHeight*s,height-6*s),cy=height/2,bottom=cy+maxH/2;
+        using var idle=new SolidBrush(Color.FromArgb(85,color));
+        using var line=new Pen(color,1.9f*s){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round};
+        void Baseline()
+        { if(_settings.ShowBaseline){using var dim=new Pen(Color.FromArgb(85,color),1.2f*s);g.DrawLine(dim,area.Left,cy,area.Right,cy);} }
+        if(_settings.VisualizerMode==VisualizerStyle.Waveform)
         {
-            if (_spectrumPeak <= .01f)
-            {
-                if (_settings.ShowBaseline) { using var dim=new Pen(Color.FromArgb(85,color),1.2f*s); g.DrawLine(dim,area.Left,cy,area.Right,cy); }
-                return;
-            }
+            if(_waveGain<=0){Baseline();return;}
             for(int i=0;i<_wave.Length;i++)
-                _waveLine[i]=new PointF(area.Left+i*area.Width/(_wave.Length-1),cy-Math.Clamp(_wave[i]*(float)_settings.Sensitivity,-1,1)*maxH/2);
-            g.DrawLines(line,_waveLine); return;
+                _waveLine[i]=new PointF(area.Left+i*area.Width/(_wave.Length-1),cy-Math.Clamp(_wave[i]*_waveGain,-1,1)*maxH/2);
+            g.DrawLines(line,_waveLine);return;
         }
-        if (_settings.VisualizerMode == VisualizerStyle.Spectrum)
+        if(VisualizerPolicy.UsesDetailSpectrum(_settings.VisualizerMode))
         {
-            if (_spectrumPeak <= .01f && !_settings.ShowBaseline) return;
-            using var curvePen=new Pen(_spectrumPeak>.01f ? color : Color.FromArgb(85,color),1.9f*s)
-                { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round };
-            for(int i=0;i<_levels.Length;i++)
-                _spectrumLine[i]=new PointF(area.Left+i*area.Width/(_levels.Length-1),bottom-Math.Max(.02f,_levels[i])*maxH);
-            g.DrawLines(curvePen,_spectrumLine); return;
+            bool mirror=_settings.VisualizerMode==VisualizerStyle.Mirror,active=false;
+            for(int i=0;i<_detailLevels.Length;i++)
+            {
+                float v=_detailLevels[i];if(v>.01f)active=true;
+                float x=area.Left+i*area.Width/(_detailLevels.Length-1);
+                _spectrumLine[i]=new(x,mirror?cy-v*maxH/2:bottom-v*maxH);
+                _mirrorLine[i]=new(x,cy+v*maxH/2);
+            }
+            if(!active){Baseline();return;}
+            // Round joins with small bezier-like segments; no overshoot out of taskbar.
+            var saved=g.Save();g.SetClip(new RectangleF(area.Left,cy-maxH/2-2*s,area.Width,maxH+4*s));
+            g.DrawCurve(line,_spectrumLine,.28f);
+            if(mirror)g.DrawCurve(line,_mirrorLine,.28f);
+            g.Restore(saved);return;
         }
-        int count=Math.Clamp(_settings.BarCount,8,Spectrum.Bands);
-        float slot=area.Width/count;
+        if(_settings.VisualizerMode==VisualizerStyle.Pulse)
+        {
+            bool active=false;
+            for(int i=0;i<_energy.Length;i++)
+            {
+                float v=(float)Math.Clamp(_energy[i]*_settings.Sensitivity,0,1);if(v>.01f)active=true;
+                _pulseLine[i]=new(area.Left+i*area.Width/(_energy.Length-1),bottom-v*maxH);
+            }
+            if(!active){Baseline();return;}
+            var saved=g.Save();g.SetClip(new RectangleF(area.Left,cy-maxH/2-2*s,area.Width,maxH+4*s));
+            g.DrawCurve(line,_pulseLine,.3f);g.Restore(saved);return;
+        }
+        if(_settings.VisualizerMode==VisualizerStyle.Level)
+        {
+            float v=(float)Math.Clamp(_energy[^1]*_settings.Sensitivity,0,1);
+            int n=24;float slot=area.Width/n,h=Math.Max(3*s,maxH*.48f);
+            for(int i=0;i<n;i++)
+            {
+                bool on=(i+.5f)/n<=v;if(!on&&!_settings.ShowBaseline)continue;
+                g.FillRectangle(on?accent:idle,area.Left+i*slot+1*s,cy-h/2,Math.Max(1,slot-2*s),h);
+            }
+            return;
+        }
+        int count=Math.Clamp(_settings.BarCount,8,Spectrum.Bands);float cell=area.Width/count;
         for(int i=0;i<count;i++)
         {
-            int first=i*Spectrum.Bands/count,end=(i+1)*Spectrum.Bands/count; float level=0;
-            for(int band=first;band<end;band++) level=Math.Max(level,_levels[band]);
-            if (level<=.025f && !_settings.ShowBaseline) continue;
-            float cx=area.Left+(i+.5f)*slot;
-            if (_settings.VisualizerMode == VisualizerStyle.Dots)
+            int first=i*Spectrum.Bands/count,end=(i+1)*Spectrum.Bands/count;float level=0;
+            for(int band=first;band<end;band++)level=Math.Max(level,_levels[band]);
+            if(level<=.025f&&!_settings.ShowBaseline)continue;
+            float cx=area.Left+(i+.5f)*cell;
+            if(_settings.VisualizerMode==VisualizerStyle.Dots)
             {
-                int dots=(int)Math.Round(level*4);
-                float r=Math.Min(1.7f*s,slot*.28f), gap=maxH/9;
-                for(int j=-dots;j<=dots;j++)
-                    g.FillEllipse(level>.025f?accent:idle,cx-r,cy+j*gap-r,r*2,r*2);
+                int dots=(int)Math.Round(level*4);float r=Math.Min(1.7f*s,cell*.28f),gap=maxH/9;
+                for(int j=-dots;j<=dots;j++)g.FillEllipse(level>.025f?accent:idle,cx-r,cy+j*gap-r,r*2,r*2);
                 continue;
             }
-            float thickness=Math.Max(1.2f*s,slot-2*s), h=Math.Max(thickness,maxH*level);
-            float y=_settings.CenterBars ? cy-h/2 : bottom-h;
-            // Rect + two circles avoids a path allocation per bar.
-            Brush brush=level>.025f?accent:idle;
-            float radius=thickness/2;
-            if(h<=thickness+.01f) g.FillEllipse(brush,cx-radius,y,thickness,h);
-            else { g.FillRectangle(brush,cx-radius,y+radius,thickness,h-thickness);
-                g.FillEllipse(brush,cx-radius,y,thickness,thickness);
-                g.FillEllipse(brush,cx-radius,y+h-thickness,thickness,thickness); }
+            if(_settings.VisualizerMode==VisualizerStyle.Segments)
+            {
+                int rows=Math.Clamp((int)(maxH/(3.5f*s)),4,9),lit=Math.Max(1,(int)Math.Round(level*rows));
+                float row=maxH/rows, top=_settings.CenterBars?cy-lit*row/2:bottom-lit*row;
+                for(int j=0;j<lit;j++)g.FillRectangle(level>.025f?accent:idle,cx-cell*.34f,top+j*row,cell*.68f,Math.Max(1,row-1.1f*s));
+                continue;
+            }
+            float thickness=Math.Max(1.2f*s,cell-2*s),h=Math.Max(thickness,maxH*level),y=_settings.CenterBars?cy-h/2:bottom-h;
+            Brush brush=level>.025f?accent:idle;float radius=thickness/2;
+            if(h<=thickness+.01f)g.FillEllipse(brush,cx-radius,y,thickness,h);
+            else{g.FillRectangle(brush,cx-radius,y+radius,thickness,h-thickness);g.FillEllipse(brush,cx-radius,y,thickness,thickness);g.FillEllipse(brush,cx-radius,y+h-thickness,thickness,thickness);}
         }
     }
 

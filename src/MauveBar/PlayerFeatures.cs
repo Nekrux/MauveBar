@@ -4,7 +4,27 @@ using System.Linq;
 
 namespace MauveBar;
 
-internal enum VisualizerStyle { Bars, Spectrum, Dots, Waveform }
+// Do not reorder existing values: settings JSON persists numeric enum values.
+internal enum VisualizerStyle { Bars, Spectrum, Dots, Waveform, Mirror, Segments, Pulse, Level }
+
+internal static class VisualizerPolicy
+{
+    public static bool HasColumns(VisualizerStyle mode) => mode is VisualizerStyle.Bars or VisualizerStyle.Dots or VisualizerStyle.Segments;
+    public static bool HasAlignment(VisualizerStyle mode) => mode is VisualizerStyle.Bars or VisualizerStyle.Segments;
+    public static bool UsesDetailSpectrum(VisualizerStyle mode) => mode is VisualizerStyle.Spectrum or VisualizerStyle.Mirror;
+    public static float CurveLevel(double db, int band, int bands)
+    {
+        if (!double.IsFinite(db) || db <= -79) return 0;
+        // A modest high-frequency compensation and wider dynamic range keep
+        // quiet real harmonics visible without inventing motion.
+        double tilt = 8.0 * Math.Clamp(band / (double)Math.Max(1,bands-1),0,1);
+        return (float)Math.Pow(Math.Clamp((db+76+tilt)/72,0,1),.85);
+    }
+    public static float WaveGain(float peak, double sensitivity)
+        => peak < .002f ? 0 : (float)Math.Clamp(.72/Math.Max(.035,peak)*sensitivity,.15,9);
+    public static float EnergyLevel(double rms)
+        => !double.IsFinite(rms) || rms < .001 ? 0 : (float)Math.Clamp((20*Math.Log10(rms)+60)/55,0,1);
+}
 
 internal sealed record PinnedPlaylist(string Title, string Uri, string Thumbnail, bool Shuffle)
 {

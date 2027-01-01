@@ -29,7 +29,8 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
     private MediaState _state=MediaState.Empty;
     private readonly IntPtr _arrow;
     private static readonly Color Ink=Color.FromArgb(232,230,245), Muted=Color.FromArgb(153,149,174),
-        Accent=Color.FromArgb(203,166,247), Surface=Color.FromArgb(219,48,46,68);
+        Accent=Color.FromArgb(203,166,247);
+    private Color _surface=Color.FromArgb(242,59,57,84);
     public string Status => !_visible ? "Chiuso" : SpotifastLocal.Eligible(_state) ? _direct.State.Status
         : _kind==Kind.Cover ? "Copertina / SMTC" : _volume.State.Status;
 
@@ -42,10 +43,11 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
         CreateHandle(new Forms.CreateParams { Caption="MauveBar controlli", X=-32000,Y=-32000,Width=1,Height=1,
             Style=unchecked((int)0x80000000),ExStyle=0x08000000|0x00000080|0x00080000|0x00000008 });
     }
-    public void Configure(PinnedPlaylist[] pins)
+    public void Configure(Settings settings)
     {
         foreach(var bitmap in _art) bitmap?.Dispose();
-        _pins=PinnedPlaylist.Normalize(pins); _art=new Bitmap?[_pins.Length];
+        _surface=Color.FromArgb((int)Math.Round(settings.OverlayOpacity*255),59,57,84);
+        _pins=PinnedPlaylist.Normalize(settings.Playlists); _art=new Bitmap?[_pins.Length];
         for(int i=0;i<_pins.Length;i++)
         {
             if (_pins[i].Thumbnail.Length==0) continue;
@@ -88,7 +90,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
             bool cover=_kind==Kind.Cover;
             bool hasPins=cover && _pins.Length>0 && SpotifastLocal.Eligible(state);
             int width=cover?(int)Math.Round((hasPins?326:134)*s):
-                (int)Math.Round(anchor.Width+8*s+Math.Max(0,120*s-visualizer.Width));
+                (int)Math.Round(anchor.Width+8*s+Math.Max(0,132*s-visualizer.Width));
             int height=(int)Math.Round((cover?Math.Max(135,hasPins?12+_pins.Length*40:135):35)*s);
             int x=cover?widget.X+(int)(anchor.Left+anchor.Width/2-67*s):widget.X+(int)(anchor.Left-4*s);
             x=Math.Clamp(x,screen.Left,Math.Max(screen.Left,screen.Right-width));
@@ -104,9 +106,9 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                 _repeat=new RectangleF(prev-14,3,28,29); _shuffle=new RectangleF(next-14,3,28,29);
                 float left=visualizer.Width>0?LocalX(visualizer.Left):LocalX(buttons[2].Right)+8;
                 float right=width/s-5;
-                left=Math.Clamp(left,Math.Max(0,_shuffle.Right+2),Math.Max(_shuffle.Right+2,right-75));
-                _volumeArea=new RectangleF(left,3,Math.Max(65,right-left),29);
-                _slider=new RectangleF(_volumeArea.Left+25,3,Math.Max(18,_volumeArea.Width-57),29);
+                left=Math.Clamp(left,Math.Max(0,_shuffle.Right+2),Math.Max(_shuffle.Right+2,right-96));
+                _volumeArea=new RectangleF(left,3,Math.Max(92,right-left),29);
+                _slider=new RectangleF(_volumeArea.Left+25,3,Math.Max(18,_volumeArea.Width-73),29);
             }
             if(_buffer==null||_buffer.Width!=width||_buffer.Height!=height)
             { _buffer?.Dispose();_buffer=new LayerBuffer(width,height); }
@@ -146,8 +148,8 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
         float s=(float)_place.Scale;g.ScaleTransform(s,s);
         float w=_place.Width/s,h=_place.Height/s;
         using var panel=Rounded(new RectangleF(1,1,w-2,h-2),8);
-        using var background=new SolidBrush(Surface);
-        using var border=new Pen(Color.FromArgb(80,167,155,204),.8f);
+        using var background=new SolidBrush(_surface);
+        using var border=new Pen(Color.FromArgb(85,167,155,204),.8f);
         g.FillPath(background,panel);g.DrawPath(border,panel);
         using var font=new Font("Segoe UI",12,FontStyle.Regular,GraphicsUnit.Pixel);
         using var small=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel);
@@ -214,7 +216,8 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                         using var note=new Font("Segoe UI Symbol",17,FontStyle.Regular,GraphicsUnit.Pixel);
                         g.DrawString("♫",note,muted,thumb,center);
                     }
-                    g.DrawString(_pins[i].Title,font,snap!=null?ink:muted,new RectangleF(thumb.Right+8,r.Top,r.Width-61,38),left);
+                    g.DrawString(_pins[i].Title,font,snap!=null?ink:muted,new RectangleF(thumb.Right+8,r.Top+1,r.Width-61,21),left);
+                    g.DrawString(_pins[i].Shuffle?"Casuale":"Playlist",small,muted,new RectangleF(thumb.Right+8,r.Top+20,r.Width-61,16),left);
                     float cx=r.Right-12,cy=r.Top+r.Height/2;
                     g.FillPolygon(snap!=null?accent:muted,new[]{new PointF(cx-3,cy-5),new PointF(cx+5,cy),new PointF(cx-3,cy+5)});
                 }
@@ -239,7 +242,7 @@ internal sealed class AdvancedPopup : Forms.NativeWindow, IDisposable
                 g.DrawLine(fill,_slider.Left,sy,px,sy);g.FillEllipse(accent,px-4,sy-4,8,8);
             }
             g.DrawString(level.HasValue?$"{Math.Round(level.Value*100)}%":"—",small,level.HasValue?ink:muted,
-                new RectangleF(_slider.Right+4,3,28,29),center);
+                new RectangleF(_slider.Right+4,3,44,29),center);
         }
         g.ResetTransform();return _buffer.Present(Handle,_place);
     }

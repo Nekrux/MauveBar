@@ -29,6 +29,11 @@ jobs:
         run: dotnet run --project tests/MauveBar.CoreTests/MauveBar.CoreTests.csproj -c Release
       - name: Publish Windows x64
         run: dotnet publish src/MauveBar/MauveBar.csproj -c Release -r win-x64 --self-contained true -o build/MauveBar
+      - name: Settings UI construction smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath 'build/MauveBar/MauveBar.exe' -ArgumentList '--check-settings-ui' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Settings UI smoke test failed: $($p.ExitCode)" }
       - name: Package portable and installer
         id: package
         shell: pwsh
